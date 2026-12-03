@@ -217,7 +217,7 @@ class DetailedChecklistTests(unittest.TestCase):
     def test_no_project_inputs_policy_rejects_a_project_index_in_the_actual_artifact(self):
         self.detailed()
         content = (self.root / 'prd.md').read_text() + '\n```project-checks\n{"items":[],"changes":[]}\n```\n'
-        for suffix in ('.md', '.markdown'):
+        for suffix in ('.md', '.markdown', '.txt'):
             with self.subTest(suffix=suffix):
                 name = 'prd' + suffix
                 (self.root / name).write_text(content)

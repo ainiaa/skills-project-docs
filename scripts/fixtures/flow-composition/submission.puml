@@ -1,0 +1,17 @@
+@startuml
+title Submission review
+skinparam linetype polyline
+(*) --> "Read submission" as read
+read --> "Data ready?" as ready
+ready -->[Yes] "Select review mode" as select
+ready -left->[No] "Wait for data" as waiting
+select --> "Quick review" as quick
+select --> "Detailed review" as detailed
+quick --> "Unique match?" as unique
+detailed --> "Matching result?" as compare
+unique -right->[No unique match] "Hold for review" as hold
+unique -->[Unique match] "Approved" as approved
+compare -left->[No match or over] hold
+compare -->[Full match] approved
+compare -right->[Under target] "Partial match" as partial
+@enduml

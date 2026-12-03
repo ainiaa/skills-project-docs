@@ -1,15 +1,20 @@
 /** Existing Puppeteer runtime, actual delivery tests, and current-input evidence. */
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { basename, dirname, join, resolve, relative, isAbsolute } from 'node:path';
-import { mkdir, readdir, readFile, writeFile, appendFile, realpath, stat, lstat } from 'node:fs/promises';
+import { basename, dirname, join, resolve, relative, isAbsolute, sep } from 'node:path';
+import { mkdir, mkdtemp, readdir, readFile, writeFile, appendFile, realpath, rename, rm, stat, lstat } from 'node:fs/promises';
 import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const runtimeRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
+const MIB = 1024 * 1024;
+const MAX_INPUT_FILES = 4096;
+const MAX_INPUT_FILE_BYTES = 8 * MIB;
+const MAX_INPUT_TOTAL_MIB = 256;
 async function browserRuntime() {
   // Reuse renderer precedence and parse simple CLI wrappers as data, never as shell code.
   const probe = spawnSync('python3', ['-c', `
@@ -105,19 +110,65 @@ async function contained(root, path) {
 async function event(value) {
   if (process.env.PRODUCT_BROWSER_EVENTS) await appendFile(process.env.PRODUCT_BROWSER_EVENTS, JSON.stringify(value) + '\n');
 }
+function browserInputRoot() {
+  return process.env.PRODUCT_BROWSER_SNAPSHOT_DIR || process.env.PRODUCT_DELIVERY_DIR;
+}
+function localPath(root, path) {
+  const local = relative(root, path);
+  return local === '..' || local.startsWith('..' + sep) || isAbsolute(local) ? null : local;
+}
+
+// The test entry runs inside the snapshot. Keep file imports there and allow the installed runner.
+export function resolveFrozenImport(specifier, context, nextResolve) {
+  if (!context.parentURL?.startsWith('file:')) return nextResolve(specifier, context);
+  const snapshot = process.env.PRODUCT_BROWSER_SNAPSHOT_DIR;
+  const parent = snapshot && localPath(snapshot, fileURLToPath(context.parentURL));
+  if (!parent) return nextResolve(specifier, context);
+  if (specifier.startsWith('.') || specifier.startsWith('file:') || isAbsolute(specifier)) {
+    const root = process.env.PRODUCT_DELIVERY_DIR;
+    const input = isAbsolute(specifier) ? pathToFileURL(specifier)
+      : new URL(specifier, pathToFileURL(join(root, parent)));
+    const path = fileURLToPath(input);
+    if (localPath(snapshot, path) === null) {
+      const local = localPath(root, path);
+      if (local !== null) {
+        const frozen = pathToFileURL(join(snapshot, local));
+        frozen.search = input.search;
+        frozen.hash = input.hash;
+        specifier = frozen.href;
+      } else {
+        let canonical;
+        try { canonical = realpathSync(path); } catch { /* The resolver reports a missing import. */ }
+        if (canonical === fileURLToPath(import.meta.url)) specifier = import.meta.url;
+      }
+    }
+  }
+  const checked = result => {
+    if (result.url.startsWith('file:') && result.url !== import.meta.url &&
+        localPath(snapshot, fileURLToPath(result.url)) === null) {
+      throw new Error(`Journey file import is outside the delivery snapshot: ${specifier}`);
+    }
+    return result;
+  };
+  const resolved = nextResolve(specifier, context);
+  return typeof resolved.then === 'function' ? resolved.then(checked) : checked(resolved);
+}
+export { resolveFrozenImport as resolve };
+
 async function pageIdentity(page) {
-  const root = await realpath(process.env.PRODUCT_DELIVERY_DIR);
+  const root = await realpath(browserInputRoot());
   const url = new URL(page.url());
   if (url.protocol !== 'file:') throw new Error('Evidence requires a delivery-local HTML page');
   const path = await contained(root, relative(root, fileURLToPath(url)));
   return { path: relative(root, path), sha256: hash(await readFile(path)) };
 }
 export async function openPage(browser, path = 'prototype.html', viewport = { width: 1440, height: 1000 }) {
-  const root = process.env.PRODUCT_DELIVERY_DIR;
-  if (!root) throw new Error('PRODUCT_DELIVERY_DIR is required');
+  const input = browserInputRoot();
+  if (!input) throw new Error('PRODUCT_DELIVERY_DIR is required');
+  const root = await realpath(input);
   const page = await browser.newPage();
-  if (process.env.PRODUCT_BROWSER_INPUTS) {
-    const source = JSON.parse(process.env.PRODUCT_BROWSER_INPUTS);
+  if (process.env.PRODUCT_BROWSER_INPUTS_FILE) {
+    const source = JSON.parse(await readFile(process.env.PRODUCT_BROWSER_INPUTS_FILE, 'utf8'));
     await page.setRequestInterception(true);
     page.on('request', async request => {
       try {
@@ -125,7 +176,7 @@ export async function openPage(browser, path = 'prototype.html', viewport = { wi
         if (url.protocol === 'data:') return await request.continue();
         if (url.protocol !== 'file:') throw new Error('Browser resources must be snapshotted delivery inputs');
         const path = await contained(root, relative(root, fileURLToPath(url)));
-        if (!(relative(root, path) in source)) throw new Error('Browser resource is excluded from the input snapshot');
+        if (!Object.hasOwn(source, relative(root, path))) throw new Error('Browser resource is excluded from the input snapshot');
         await request.continue();
       } catch (error) {
         process.exitCode = 1;
@@ -163,27 +214,52 @@ export async function capture(page, filename, { role, scenario }) {
   await mkdir(directory, { recursive: true });
   if (await realpath(directory) !== resolve(directory)) throw new Error('Capture directory cannot be a symlink');
   const path = join(directory, filename);
-  await ordinaryOutput(path);
   const identity = await pageIdentity(page);
-  await page.screenshot({ path, fullPage: true });
+  const pixels = await page.screenshot({ fullPage: true });
   if (JSON.stringify(identity) !== JSON.stringify(await pageIdentity(page))) throw new Error('Page changed during screenshot capture');
-  await event({ page: identity, screenshot: { path: relative(process.env.PRODUCT_DELIVERY_DIR, path), sha256: hash(await readFile(path)), viewport: page.viewport(), role, scenario, page: identity } });
+  try {
+    await writeFile(path, pixels, { flag: 'wx' });
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error(`Capture filename already used: ${filename}`);
+    throw error;
+  }
+  await event({ page: identity, screenshot: { path: relative(process.env.PRODUCT_DELIVERY_DIR, path), sha256: hash(pixels), viewport: page.viewport(), role, scenario, page: identity } });
 }
-async function inputs(root) {
-  const files = {};
+async function inputs(root, snapshotRoot) {
+  const paths = [];
+  let remaining = MAX_INPUT_TOTAL_MIB * MIB;
+  function consume(size) {
+    if (size > MAX_INPUT_FILE_BYTES) throw new Error('Delivery snapshot limit exceeded');
+    if (size > remaining) throw new Error(`Delivery snapshot total limit exceeded (${MAX_INPUT_TOTAL_MIB} MiB)`);
+    remaining -= size;
+  }
   async function walk(directory) {
-    for (const item of await readdir(directory, { withFileTypes: true })) {
+    const entries = await readdir(directory, { withFileTypes: true });
+    for (const item of entries.sort((a, b) => a.name.localeCompare(b.name))) {
       const path = join(directory, item.name), local = relative(root, path);
       if (directory === root && ['evidence', 'bundle.json', 'review.md'].includes(item.name)) continue;
       if (item.isSymbolicLink()) throw new Error('Snapshot requires ordinary files, not symlinks');
       if (item.isDirectory()) await walk(path);
       else if (item.isFile()) {
-        if (Object.keys(files).length >= 4096 || (await stat(path)).size > 8 * 1024 * 1024) throw new Error('Delivery snapshot limit exceeded');
-        files[local] = hash(await readFile(path));
+        if (paths.length >= MAX_INPUT_FILES) throw new Error('Delivery snapshot limit exceeded');
+        consume((await stat(path)).size);
+        paths.push([path, local]);
       }
     }
   }
   await walk(root);
+  const files = Object.create(null);
+  remaining = MAX_INPUT_TOTAL_MIB * MIB;
+  for (const [path, local] of paths) {
+    const bytes = await readFile(path);
+    consume(bytes.length);
+    if (snapshotRoot) {
+      const copy = join(snapshotRoot, local);
+      await mkdir(dirname(copy), { recursive: true });
+      await writeFile(copy, bytes, { flag: 'wx', mode: 0o400 });
+    }
+    files[local] = hash(bytes);
+  }
   return files;
 }
 async function run(directory, test) {
@@ -194,23 +270,39 @@ async function run(directory, test) {
   // Evidence is local output only: reject a pre-existing link before creating files.
   await mkdir(evidence, { recursive: true });
   if (await realpath(evidence) !== evidence) throw new Error('Evidence directory cannot be a symlink');
-  for (const name of ['browser.json', 'browser-events.jsonl', 'browser.tap']) await ordinaryOutput(join(evidence, name));
-  const events = join(evidence, 'browser-events.jsonl');
+  const latest = join(evidence, 'browser.json');
+  await ordinaryOutput(latest);
+  const runEvidence = await mkdtemp(join(evidence, 'run-'));
+  const events = join(runEvidence, 'browser-events.jsonl');
   const report = { schemaVersion: 1, tool: 'product-browser-v1', result: 'unverified', exitCode: null,
     tests: 0, passed: 0, failed: 0, skipped: 0, errors: [], source: {}, test, screenshots: [], pages: [],
+    evidenceDirectory: relative(root, runEvidence),
     runnerFingerprint: hash(await readFile(fileURLToPath(import.meta.url))) };
+  let snapshotDirectory;
   try {
     const probe = await launchBrowser();
     report.environment = { node: process.version, platform: process.platform, browser: await probe.version() };
     await probe.close();
-    report.source = await inputs(root);
-    if (!(test in report.source)) throw new Error('Test entry must be a snapshotted delivery input');
+    snapshotDirectory = await mkdtemp(join(tmpdir(), 'product-browser-inputs-'));
+    const snapshotRoot = join(await realpath(snapshotDirectory), 'delivery');
+    // Serve browser resources from the same bytes used to build the receipt's inventory.
+    report.source = await inputs(root, snapshotRoot);
+    if (!Object.hasOwn(report.source, test)) throw new Error('Test entry must be a snapshotted delivery input');
+    const snapshot = join(snapshotDirectory, 'inputs.json');
+    await writeFile(snapshot, JSON.stringify(report.source), { mode: 0o600 });
     await writeFile(events, '');
-    const argv = ['--test', '--test-reporter=tap', path];
-    const result = spawnSync(process.execPath, argv, { cwd: root, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-      env: { ...process.env, PRODUCT_DELIVERY_DIR: root, PRODUCT_SCREENSHOT_DIR: evidence, PRODUCT_BROWSER_EVENTS: events,
-        PRODUCT_BROWSER_INPUTS: JSON.stringify(report.source) } });
-    await writeFile(join(evidence, 'browser.tap'), (result.stdout || '') + (result.stderr || ''));
+    const snapshotTest = join(snapshotRoot, test);
+    const runner = JSON.stringify(import.meta.url);
+    const loader = `import * as hooks from 'node:module';
+      import {resolveFrozenImport} from ${runner};
+      if (hooks.registerHooks) hooks.registerHooks({resolve: resolveFrozenImport});
+      else hooks.register(${runner});`;
+    const argv = ['--import', 'data:text/javascript,' + encodeURIComponent(loader),
+      '--test', '--test-reporter=tap', snapshotTest];
+    const result = spawnSync(process.execPath, argv, { cwd: snapshotRoot, encoding: 'utf8', timeout: 120000, maxBuffer: 4 * 1024 * 1024,
+      env: { ...process.env, PRODUCT_DELIVERY_DIR: root, PRODUCT_SCREENSHOT_DIR: runEvidence, PRODUCT_BROWSER_EVENTS: events,
+        PRODUCT_BROWSER_INPUTS_FILE: snapshot, PRODUCT_BROWSER_SNAPSHOT_DIR: snapshotRoot } });
+    await writeFile(join(runEvidence, 'browser.tap'), (result.stdout || '') + (result.stderr || ''));
     report.argv = [process.execPath, ...argv];
     report.exitCode = result.status;
     for (const [key, label] of [['tests', 'tests'], ['passed', 'pass'], ['failed', 'fail'], ['skipped', 'skipped']]) {
@@ -224,11 +316,18 @@ async function run(directory, test) {
     if (report.pages.length === 0) report.errors.push('No prototype page was observed during tests');
     // Node counts an empty test file as one passing file; require an explicit case.
     const cases = [...(result.stdout || '').matchAll(/^\s*# Subtest: (.+)$/gm)].map(match => match[1]);
-    if (!cases.some(name => name !== path && name !== test)) report.errors.push('No explicit test cases executed');
+    if (!cases.some(name => name !== snapshotTest && name !== test)) report.errors.push('No explicit test cases executed');
     if (JSON.stringify(report.source) !== JSON.stringify(await inputs(root))) report.errors.push('Delivery inputs changed while testing');
     report.result = report.exitCode === 0 && report.tests > 0 && report.passed === report.tests && report.failed === 0 && report.skipped === 0 && report.errors.length === 0 ? 'pass' : 'fail';
   } catch (error) { report.errors.push(error.message); }
-  await writeFile(join(evidence, 'browser.json'), JSON.stringify(report, null, 2) + '\n');
+  finally {
+    if (snapshotDirectory) await rm(snapshotDirectory, { recursive: true, force: true });
+  }
+  const serialized = JSON.stringify(report, null, 2) + '\n';
+  await writeFile(join(runEvidence, 'browser.json'), serialized);
+  const pending = join(runEvidence, 'latest.json');
+  await writeFile(pending, serialized);
+  await rename(pending, latest);
   return report;
 }
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

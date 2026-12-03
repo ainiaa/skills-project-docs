@@ -87,17 +87,27 @@ class RendererInstaller:
         if not executable:
             raise RuntimeError(f"{engine} is not installed; run bash install.sh --engine {engine}")
         actual = self.version(engine, executable)
+        version = ".".join(map(str, actual))
         minimum = tuple(map(int, RENDERER_VERSIONS[engine].split(".")))
         if actual < minimum:
-            raise RuntimeError(f"{engine} version {'.'.join(map(str, actual))} is older than required {RENDERER_VERSIONS[engine]}")
+            raise RuntimeError(f"{engine} at {executable} is version {version}, older than required {RENDERER_VERSIONS[engine]}")
+        override = f"{engine.upper()}_OFFICIAL_CLI"
+        managed = renderer_home() / "bin" / ENGINE_BINARIES[engine]
+        origin = override if os.environ.get(override) else "managed" if Path(executable) == managed else "PATH"
+        resolved = Path(executable).resolve()
+        details = [f"version {version}", f"required >= {RENDERER_VERSIONS[engine]}", f"from {origin}"]
+        if str(resolved) != str(executable):
+            details.append(f"resolved to {resolved}")
         if engine in {"mermaid", "archify"}:
             node = shutil.which("node")
             if not node:
                 raise RuntimeError("Node.js is missing")
-            match = re.search(r"v?(\d+)\.(\d+)", self._run([node, "--version"], timeout=20))
+            node_version = self._run([node, "--version"], timeout=20)
+            match = re.search(r"v?(\d+)\.(\d+)", node_version)
             required = (22, 13) if engine == "mermaid" else (18, 0)
             if not match or tuple(map(int, match.groups())) < required:
                 raise RuntimeError(f"Node.js {required[0]}.{required[1]}+ is required for {engine}")
+            details.append(f"Node.js {node_version} at {node}")
         if engine == "plantuml":
             java = shutil.which("java")
             if not java:
@@ -111,12 +121,14 @@ class RendererInstaller:
                 raise RuntimeError("Graphviz dot is missing (check GRAPHVIZ_DOT or install graphviz)")
             self._run([dot, "-V"], timeout=20)
             self._run([executable, "-testdot"], timeout=20)
+            details.extend((f"Java {major} at {java}", f"Graphviz at {dot}"))
         elif engine == "archify":
             self._run([executable, "doctor"], timeout=30)
             visual = Path(executable).resolve().with_name("visual-check.mjs")
             code = (f"import {{findChrome}} from {json.dumps(visual.as_uri())};"
                     "const chrome=findChrome(); if(!chrome){console.error('Chrome/Chromium is missing');process.exit(1)};console.log(chrome)")
-            self._run([node, "--input-type=module", "-e", code], timeout=20)
+            chrome = self._run([node, "--input-type=module", "-e", code], timeout=20)
+            details.append(f"browser at {chrome}")
         elif engine == "mermaid":
             # A real temporary render also checks the browser selected by Puppeteer or a CLI wrapper.
             with tempfile.TemporaryDirectory(prefix="mermaid-doctor-") as temporary:
@@ -125,10 +137,13 @@ class RendererInstaller:
                 self._run([executable, "-i", str(source), "-o", str(target)], timeout=30)
                 if not target.is_file() or "<svg" not in target.read_text(encoding="utf-8"):
                     raise RuntimeError("Mermaid browser check did not produce SVG")
+            details.append("browser verified by SVG smoke test")
         elif engine == "drawio" and platform.system() == "Linux" and not os.environ.get("DISPLAY"):
-            if not shutil.which("xvfb-run"):
+            xvfb = shutil.which("xvfb-run")
+            if not xvfb:
                 raise RuntimeError("xvfb-run is required for headless draw.io")
-        return f"{executable} (version {'.'.join(map(str, actual))}; required >= {RENDERER_VERSIONS[engine]}; dependencies OK)"
+            details.append(f"Xvfb at {xvfb}")
+        return f"{executable} ({'; '.join([*details, 'dependencies OK'])})"
 
     @staticmethod
     def _download(url, destination):

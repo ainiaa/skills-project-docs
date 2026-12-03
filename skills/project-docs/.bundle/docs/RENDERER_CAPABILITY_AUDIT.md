@@ -25,6 +25,12 @@ Archify 3.2.0 的 `explainer` 已接入 `project-docs-overview`，由统一入�
 
 ## 已实现的补缺与剩余边界
 
+Architecture renderer acceptance 的 draw.io 作业用中文审批泳道与架构回流样例检查 SVG 标签、PDF 页序和逐页解码。CI 将两页 PNG、SVG、PDF、源文件及回执打包为 `drawio-visual-regression`，可直接下载审图。源码检查会标记可见图元的外链图片，提醒在导出后确认图片已加载。诊断命令 `python3 scripts/install_renderers.py --doctor --engine <engine>` 显示实际 CLI、选择来源、版本和已核实的运行时。
+
+手动运行同一工作流时可选 `archify_candidate` 试跑 [Archify 3.3.4](https://github.com/tt-a1i/archify/releases/tag/v3.3.4)，或选 `drawio_candidate` 试跑 [draw.io 32.7.4](https://github.com/jgraph/drawio-desktop/releases/tag/v32.7.4)。候选包校验 SHA-256 后只在对应 CI 作业中使用。固定版本沿用上文基线，兼容性以实际作业结果为准。
+
+2026-12-02 在 macOS arm64 使用独立无界面 Chromium 验证 Archify 3.3.4。原生类型、导出、交互页面和 explainer 的 34 项专项检查均通过。draw.io 32.7.4 仍待 Linux 作业验证。
+
 2026-10-20 在 macOS arm64 将依赖升级为上述基线，并显式指定四个实际 CLI 执行完整回归：447 项测试，439 项通过、8 项可选环境跳过。十种 Archify 原生图型与五种图型的六格式导出通过；另外对新版 draw.io、PlantUML 的 PNG／SVG／PDF 和 Archify 树图 PNG 作实际导出并打开图片检查，未见缺字、重叠或连线异常。四引擎 doctor 与 Skill 元数据校验通过。上述为本机验收记录；远端 CI 结果以发布提交的 GitHub Actions 记录为准，Linux 与未启用的宿主验收不包含在本机结论中。
 
 四个引擎已有原生通道：Skill 可针对 IR v2 之外的图型编写官方原生文件，由实际官方 CLI 验证并按需导出。源码驱动时使用[证据清单](../skills/project-docs-diagram/references/native-diagrams.md)逐条关联图中内容与源码；CLI 在导出前核对引擎、Archify 类型、图中文字、源码路径／行号／逐字引用。通过时回执标记 `sourceEvidence: anchors_validated`、`claimSemantics: not_proven`；无证据清单则为 `not_checked`。本项目当前支持的 Archify 十种原生模式均已用所安装的 3.2.0 官方示例测试，其中新增五种模式还验证了 SVG、PNG、JPG、WebP、PDF、WebM 导出；架构模式验证了 PNG 导出。Mermaid 类图、PlantUML 活动图和 draw.io 自由形状图也已走官方 CLI。任意其他图型只在其原生文件由**当前固定版本**的官方 CLI 实际验收成功后才可称为“原生渲染支持”。

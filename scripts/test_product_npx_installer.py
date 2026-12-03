@@ -14,6 +14,14 @@ CLI = ROOT / "bin/project-docs.js"
 
 
 class ProjectDocsNpxTests(unittest.TestCase):
+    def test_wrapper_uses_the_pinned_skills_cli(self):
+        result = self.run_cli('--agent', 'codex')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        arguments = (self.root / 'calls').read_text().splitlines()[0].split()
+        configuration = json.loads((ROOT / 'package.json').read_text())['config']
+        self.assertEqual(arguments[:6], ["--yes", "--package", f"skills@{configuration['skills_cli_version']}",
+                                         "--", "skills", "add"])
+
     def test_engineering_conflict_is_checked_before_installing_other_entries(self):
         target = self.root / '.agents/skills/project-docs-engineering'
         target.mkdir(parents=True)

@@ -1,5 +1,6 @@
 """High-signal repository candidates for architecture overview coverage."""
 
+import ast
 import hashlib
 import json
 import re
@@ -39,6 +40,112 @@ def _prefixes(values):
 def _fingerprint(value):
     return hashlib.sha256(json.dumps(value, ensure_ascii=False, sort_keys=True,
                                   separators=(",", ":")).encode("utf-8")).hexdigest()
+
+
+HTTP_METHODS = {"request", "get", "post", "put", "patch", "delete", "head", "options", "stream", "send"}
+HTTP_MODULES = {"requests", "httpx", "aiohttp"}
+CLIENT_CONSTRUCTORS = {"requests.Session", "httpx.Client", "httpx.AsyncClient", "aiohttp.ClientSession",
+                       "redis.Redis", "redis.StrictRedis", "redis.asyncio.Redis", "redis.asyncio.StrictRedis",
+                       "redis.cluster.RedisCluster", "redis.from_url", "redis.asyncio.from_url"}
+REDIS_METHODS = {"get", "mget", "set", "setex", "delete", "exists", "expire", "incr", "decr",
+                 "hget", "hset", "hgetall", "lpush", "rpush", "lpop", "rpop", "publish", "pipeline",
+                 "eval", "execute_command", "scan", "xadd", "xread"}
+
+
+class _PythonDependencies(ast.NodeVisitor):
+    def __init__(self):
+        self.names = {}
+        self.hits = set()
+
+    def resolve(self, node):
+        if isinstance(node, ast.Name):
+            return self.names.get(node.id, "")
+        if isinstance(node, ast.Attribute):
+            owner = self.resolve(node.value)
+            return f"{owner}.{node.attr}" if owner else ""
+        if isinstance(node, ast.Call):
+            target = self.resolve(node.func)
+            if target in CLIENT_CONSTRUCTORS or (
+                    target.startswith("redis.") and target.removesuffix(".from_url") in CLIENT_CONSTRUCTORS):
+                return target.split(".", 1)[0] + ".instance"
+        return ""
+
+    def visit_Import(self, node):
+        for item in node.names:
+            name = item.name if item.asname else item.name.split(".")[0]
+            self.names[item.asname or name] = name
+
+    def visit_ImportFrom(self, node):
+        for item in node.names:
+            self.names[item.asname or item.name] = f"{node.module}.{item.name}" if not node.level else ""
+
+    def bind(self, target, value):
+        if isinstance(target, ast.Name):
+            self.names[target.id] = value
+        elif isinstance(target, (ast.Tuple, ast.List)):
+            for item in target.elts:
+                self.bind(item, "")
+
+    def visit_Assign(self, node):
+        self.visit(node.value)
+        value = self.resolve(node.value)
+        for target in node.targets:
+            self.bind(target, value)
+
+    def visit_AnnAssign(self, node):
+        if node.value is not None:
+            self.visit(node.value)
+            self.bind(node.target, self.resolve(node.value))
+
+    def visit_With(self, node):
+        for item in node.items:
+            self.visit(item.context_expr)
+            self.bind(item.optional_vars, self.resolve(item.context_expr))
+        for statement in node.body:
+            self.visit(statement)
+
+    visit_AsyncWith = visit_With
+
+    def visit_FunctionDef(self, node):
+        self.names[node.name] = ""
+        for expression in (*node.decorator_list, *node.args.defaults, *node.args.kw_defaults):
+            if expression is not None:
+                self.visit(expression)
+        outer = self.names
+        self.names = outer.copy()
+        for arg in (*node.args.posonlyargs, *node.args.args, *node.args.kwonlyargs,
+                    node.args.vararg, node.args.kwarg):
+            if arg is not None:
+                self.names[arg.arg] = ""
+        for statement in node.body:
+            self.visit(statement)
+        self.names = outer
+
+    visit_AsyncFunctionDef = visit_FunctionDef
+
+    def visit_ClassDef(self, node):
+        outer = self.names
+        outer[node.name] = ""
+        self.names = outer.copy()
+        self.generic_visit(node)
+        self.names = outer
+
+    def visit_Call(self, node):
+        target, _, method = self.resolve(node.func).rpartition(".")
+        if target == "redis.instance" and method in REDIS_METHODS:
+            self.hits.add((node.lineno, "cache_usage"))
+        elif method in HTTP_METHODS and target.removesuffix(".instance") in HTTP_MODULES:
+            self.hits.add((node.lineno, "external_client_usage"))
+        self.generic_visit(node)
+
+
+def _python_dependencies(text):
+    try:
+        scanner = _PythonDependencies()
+        scanner.visit(ast.parse(text))
+    except (SyntaxError, ValueError, RecursionError):
+        return []
+    return sorted(scanner.hits)
 
 
 def discover_candidates(root, scope_paths=()):
@@ -85,10 +192,15 @@ def discover_candidates(root, scope_paths=()):
         path = root / relative
         try:
             data = path.read_bytes()
-            lines = data.decode("utf-8").splitlines()
+            content = data.decode("utf-8")
+            lines = content.splitlines()
         except (OSError, UnicodeError):
             continue
         source_hash.update(relative.encode("utf-8") + b"\0" + data + b"\0")
+        if path.suffix == ".py":
+            for number, kind in _python_dependencies(content):
+                add(kind, relative, number, lines[number - 1])
+            continue
         mapstruct = any("org.mapstruct." in line for line in lines)
         feign_client = any("@FeignClient" in line for line in lines)
         for number, line in enumerate(lines, 1):
@@ -214,6 +326,9 @@ def validate_candidate_coverage(ir, root, ir_path):
         target = None
         element_id = decision.get("element")
         relation = decision.get("relation")
+        if "element" in decision and "relation" in decision:
+            problems.append(f"{label}: choose exactly one mapping, element or relation")
+            continue
         if candidates[candidate_id]["kind"].endswith("_usage") and not isinstance(relation, dict):
             problems.append(f"{label}: usage candidate requires a relation mapping")
             continue
@@ -221,7 +336,7 @@ def validate_candidate_coverage(ir, root, ir_path):
             target = next((item for item in view["elements"] if item["id"] == element_id), None)
             if target is None:
                 problems.append(f"{label}: missing element {element_id}")
-        elif isinstance(relation, dict) and all(isinstance(relation.get(key), str) for key in ("from", "to", "label")):
+        elif isinstance(relation, dict) and all(isinstance(relation.get(key), str) and relation[key].strip() for key in ("from", "to", "label")):
             target = next((item for item in view["relations"] if all(item.get(key) == relation[key]
                            for key in ("from", "to", "label"))), None)
             if target is None:

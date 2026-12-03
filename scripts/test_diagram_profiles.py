@@ -442,6 +442,99 @@ class DiagramProfilesTest(unittest.TestCase):
              self.relation("decision", "end", "Notify", kind="message")])
         self.assertTrue(any("gateway" in problem for problem in validate_view(ir, self.root)))
 
+    def test_bpmn_sequence_reachability_and_message_events(self):
+        elements = [self.item(ident, kind, ident, pool=pool, lane="Work", **extra)
+                    for ident, kind, pool, extra in (
+                        ("start", "start_event", "A", {}),
+                        ("choice", "exclusive_gateway", "A", {}),
+                        ("split", "parallel_gateway", "A", {}),
+                        ("work", "task", "A", {}),
+                        ("end", "end_event", "A", {"eventKind": "message"}),
+                        ("receive", "start_event", "B", {"eventKind": "message"}),
+                        ("done", "end_event", "B", {}))]
+        routes = [self.relation(source, target, target, kind="sequence") for source, target in
+                  (("start", "choice"), ("choice", "work"), ("work", "choice"),
+                   ("choice", "split"), ("split", "end"), ("receive", "done"))]
+        message = self.relation("end", "receive", "Notify", kind="message")
+        ir = self.view("bpmn-process", elements, [*routes, message])
+        self.assertEqual(validate_view(ir, self.root), [])
+        from drawio_quality import check_drawio_quality
+        rendered = render_view(ir, "drawio")
+        quality = check_drawio_quality(rendered)
+        self.assertNotEqual(quality["status"], "fail", quality)
+        xml = ET.fromstring(rendered)
+        cells = {cell.get("id"): cell for cell in xml.iter("mxCell")}
+        self.assertEqual(cells["marker_split"].get("value"), "+")
+        self.assertEqual(cells["marker_receive"].get("value"), "✉")
+        self.assertIn("startArrow=oval", cells["edge_6"].get("style"))
+        self.assertIn("endFill=0", cells["edge_6"].get("style"))
+        ir["relations"] = [edge for edge in routes if edge["from"] != "split"] + [message]
+        self.assertTrue(any("split" in issue and "end" in issue for issue in validate_view(ir, self.root)))
+        ir["relations"] = []
+        self.assertTrue(validate_view(ir, self.root))
+        ir["relations"] = [*routes, self.relation("receive", "end", "Wrong", kind="message")]
+        self.assertTrue(any("message" in issue and "direction" in issue for issue in validate_view(ir, self.root)))
+        ir["relations"] = [*routes, message]
+        elements.append(self.item("orphan", "task", "Orphan", pool="B", lane="Work"))
+        self.assertTrue(any("orphan" in issue for issue in validate_view(ir, self.root)))
+
+    def test_bpmn_exclusive_split_cannot_feed_both_inputs_of_parallel_join(self):
+        elements = [self.item(ident, kind, ident, pool="Approval", lane="Work")
+                    for ident, kind in (("start", "start_event"), ("split", "exclusive_gateway"),
+                                        ("approve", "task"), ("reject", "task"),
+                                        ("join", "parallel_gateway"), ("end", "end_event"))]
+        edges = [self.relation(a, b, b, kind="sequence") for a, b in (
+            ("start", "split"), ("split", "approve"), ("split", "reject"),
+            ("approve", "join"), ("reject", "join"), ("join", "end"))]
+        ir = self.view("bpmn-process", elements, edges)
+        problems = validate_view(ir, self.root)
+        self.assertTrue(any("split" in problem and "join" in problem for problem in problems), problems)
+        elements[4]["type"] = "exclusive_gateway"
+        self.assertEqual(validate_view(ir, self.root), [])
+        elements[1]["type"] = elements[4]["type"] = "parallel_gateway"
+        self.assertEqual(validate_view(ir, self.root), [])
+        elements[1]["type"] = "exclusive_gateway"
+        edges.append(self.relation("approve", "split", "retry", kind="sequence"))
+        self.assertEqual(validate_view(ir, self.root), [])
+
+    def test_bpmn_parallel_join_requires_compatible_inputs_even_with_an_independent_branch(self):
+        kinds = {"start": "start_event", "fork": "parallel_gateway", "choice": "exclusive_gateway",
+                 "approve": "task", "reject": "task", "audit": "task", "join": "parallel_gateway",
+                 "done": "end_event"}
+        elements = [self.item(ident, kind, ident, pool="Approval", lane="Work") for ident, kind in kinds.items()]
+        paths = [("start", "fork"), ("fork", "choice"), ("fork", "audit"), ("choice", "approve"),
+                 ("choice", "reject"), ("approve", "join"), ("reject", "join"), ("audit", "join"), ("join", "done")]
+
+        def validate():
+            edges = [self.relation(a, b, b, kind="sequence") for a, b in paths]
+            return validate_view(self.view("bpmn-process", elements, edges), self.root)
+
+        self.assertTrue(any("choice" in issue and "join" in issue for issue in validate()))
+        elements[2]["type"] = "parallel_gateway"
+        self.assertEqual(validate(), [])
+        elements[2]["type"] = "exclusive_gateway"
+        elements.append(self.item("merge", "exclusive_gateway", "merge", pool="Approval", lane="Work"))
+        paths[5:7] = [("approve", "merge"), ("reject", "merge"), ("merge", "join")]
+        self.assertEqual(validate(), [])
+
+    def test_bpmn_nested_exclusive_branch_cannot_satisfy_parallel_join(self):
+        kinds = {"start": "start_event", "mode": "exclusive_gateway", "online": "exclusive_gateway",
+                 "auto": "task", "manual": "task", "online_merge": "exclusive_gateway",
+                 "offline": "task", "join": "parallel_gateway", "end": "end_event"}
+        elements = [self.item(ident, kind, ident, pool="Approval", lane="Work") for ident, kind in kinds.items()]
+        paths = [("start", "mode"), ("mode", "online"), ("mode", "offline"),
+                 ("online", "auto"), ("online", "manual"), ("auto", "online_merge"),
+                 ("manual", "online_merge"), ("online_merge", "join"), ("offline", "join"), ("join", "end")]
+        relations = [self.relation(origin, target, target, kind="sequence") for origin, target in paths]
+        ir = self.view("bpmn-process", elements, relations)
+        self.assertTrue(any("mode" in issue and "parallel join join" in issue
+                            for issue in validate_view(ir, self.root)))
+        next(item for item in elements if item["id"] == "join")["type"] = "exclusive_gateway"
+        self.assertEqual(validate_view(ir, self.root), [])
+        next(item for item in elements if item["id"] == "join")["type"] = "parallel_gateway"
+        next(item for item in elements if item["id"] == "mode")["type"] = "parallel_gateway"
+        self.assertEqual(validate_view(ir, self.root), [])
+
     def test_bpmn_long_lane_wraps_inside_pool(self):
         elements = [self.item("start", "start_event", "Start", pool="FMS", lane="Work")]
         elements += [self.item(f"task{index}", "task", f"Task {index}", pool="FMS", lane="Work")
@@ -461,14 +554,58 @@ class DiagramProfilesTest(unittest.TestCase):
                 self.assertLessEqual(float(box.get("x")) + float(box.get("width")), right)
                 self.assertLessEqual(float(box.get("y")) + float(box.get("height")), bottom)
 
+    def test_bpmn_short_swimlanes_follow_graph_and_fit_the_flow(self):
+        nodes = [self.item(ident, kind, ident, pool="Approval", lane=lane)
+                 for ident, kind, lane in (("start", "start_event", "Intake"), ("work", "task", "Approval"),
+                                           ("end", "end_event", "Approval"))]
+        related = [self.relation(a, b, "Next", kind="sequence") for a, b in (("start", "work"), ("work", "end"))]
+        ir = self.view("bpmn-process", nodes, related)
+
+        def boxes():
+            return {cell.get("id"): cell.find("mxGeometry").attrib for cell in ET.fromstring(
+                render_view(ir, "drawio")).iter("mxCell") if cell.get("vertex") == "1"}
+
+        ordered = boxes()
+        nodes.reverse()
+        related.reverse()
+        self.assertEqual(boxes(), ordered)
+        positions = [float(ordered[f"node_{ident}"]["x"]) for ident in ("start", "work", "end")]
+        self.assertEqual(positions, sorted(set(positions)))
+        self.assertLess(int(ordered["pool_0"]["width"]), 1150)
+
+    def test_drawio_erd_layout_accounts_for_tall_entities(self):
+        from drawio_quality import check_drawio_quality
+
+        elements = [self.item(f"e{i}", "entity", f"Entity {i}", fields=[
+            {"name": f"column_{j}", "type": "bigint"} for j in range(8 if i == 0 else 2)])
+            for i in range(5)]
+        ir = self.view("erd", elements, [self.relation("e1", "e2", "Linked to", fromCardinality="0..1",
+                                                     toCardinality="0..*")])
+        xml = render_view(ir, "drawio")
+        quality = check_drawio_quality(xml)
+        self.assertEqual(quality["problems"], [], quality)
+        nodes = {cell.get("id"): cell.find("mxGeometry") for cell in ET.fromstring(xml).iter("mxCell")
+                 if cell.get("id", "").startswith("node_")}
+        upper, lower = nodes["node_e0"], nodes["node_e4"]
+        self.assertGreaterEqual(int(lower.get("y")) - int(upper.get("y")) - int(upper.get("height")), 32)
+
     def test_erd_requires_cardinality_and_supports_three_renderers(self):
         ir = self.view("erd", [
             self.item("asset", "entity", "Asset", fields=[{"name": "id", "type": "bigint", "key": "PK"}]),
             self.item("event", "entity", "Event", fields=[{"name": "asset_id", "type": "bigint", "key": "FK"}])],
-            [self.relation("asset", "event", "has", fromCardinality="1", toCardinality="0..*")])
+            [self.relation("asset", "event", "has", fromCardinality="1", toCardinality="0..*", identifying=True)])
         self.assertEqual(validate_view(ir, self.root), [])
         self.assertIn("erDiagram", render_view(ir, "mermaid"))
         self.assertIn("||--o{", render_view(ir, "mermaid"))
+        self.assertIn('asset["Asset"]', render_view(ir, "mermaid"))
+        ir["relations"][0]["identifying"] = False
+        self.assertIn("||..o{", render_view(ir, "mermaid"))
+        ir["relations"][0]["identifying"] = "unknown"
+        self.assertTrue(any("identifying" in problem for problem in validate_view(ir, self.root)))
+        del ir["relations"][0]["identifying"]
+        self.assertEqual(validate_view(ir, self.root), [])
+        with self.assertRaisesRegex(ValueError, "identifying"):
+            render_view(ir, "mermaid")
         self.assertIn("entity", render_view(ir, "plantuml"))
         drawio = ET.fromstring(render_view(ir, "drawio"))
         self.assertEqual(drawio.tag, "mxfile")
@@ -479,6 +616,14 @@ class DiagramProfilesTest(unittest.TestCase):
         self.assertNotIn("swimlane", entity.get("style"))
         del ir["relations"][0]["toCardinality"]
         self.assertTrue(any("cardinality" in problem for problem in validate_view(ir, self.root)))
+
+    def test_mermaid_c4_preserves_relationship_technology(self):
+        ir = self.view("c4-container", [
+            self.item("portal", "container", "Portal", description="Shows invoices", technology="Java"),
+            self.item("billing", "container", "Billing", description="Returns invoices", technology="Java")],
+            [self.relation("portal", "billing", "Fetches invoices", technology="gRPC over HTTP/2")])
+        self.assertEqual(validate_view(ir, self.root), [])
+        self.assertIn('Rel(portal, billing, "Fetches invoices", "gRPC over HTTP/2")', render_view(ir, "mermaid"))
 
     def test_codegraph_reads_fresh_structured_nodes_and_focused_calls(self):
         (self.root / ".codegraph").mkdir()
@@ -563,7 +708,7 @@ class DiagramProfilesTest(unittest.TestCase):
         engine = self.root / "fixture-engine"
         engine.write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
                           "args=sys.argv[1:]\nflag='--output' if '--output' in args else '-o'\n"
-                          "Path(args[args.index(flag)+1]).write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"/>')\n")
+                          "Path(args[args.index(flag)+1]).write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Fixture</text></svg>')\n")
         engine.chmod(0o755)
         render = subprocess.run([*base, "render", "--source", str(self.root),
                                  "--ir", str(ir_path), "--output", str(out),
@@ -661,16 +806,24 @@ class DiagramProfilesTest(unittest.TestCase):
              ("plantuml", "mermaid", "drawio")),
             (self.view("bpmn-process", [
                 self.item("start", "start_event", "Start", pool="FMS", lane="API"),
-                self.item("end", "end_event", "End", pool="FMS", lane="API")],
-                [self.relation("start", "end", "Next", kind="sequence")]), ("drawio",)),
+                self.item("end", "end_event", "Send", pool="FMS", lane="API", eventKind="message"),
+                self.item("receive", "start_event", "Receive", pool="Ledger", lane="API", eventKind="message"),
+                self.item("split", "parallel_gateway", "Split", pool="Ledger", lane="API"),
+                self.item("post", "task", "Post", pool="Ledger", lane="Service"),
+                self.item("log", "task", "Log", pool="Ledger", lane="Service"),
+                self.item("done", "end_event", "Done", pool="Ledger", lane="Service")],
+                [self.relation(a, b, b, kind="sequence") for a, b in (
+                    ("start", "end"), ("receive", "split"), ("split", "post"), ("split", "log"), ("post", "done"),
+                    ("log", "done"))] + [self.relation("end", "receive", "Notify", kind="message")]), ("drawio",)),
             (self.view("erd", [
                 self.item("asset", "entity", "Asset", fields=[{"name": "id", "type": "bigint", "key": "PK"}]),
                 self.item("event", "entity", "Event", fields=[{"name": "id", "type": "bigint", "key": "PK"}])],
-                [self.relation("asset", "event", "has", fromCardinality="1", toCardinality="0..*")]),
+                [self.relation("asset", "event", "has", fromCardinality="1", toCardinality="0..*", identifying=False)]),
              ("drawio", "plantuml", "mermaid")),
         ]
         names = {"drawio": "drawio", "plantuml": "puml", "mermaid": "mmd"}
         for ir, engines in cases:
+            self.assertEqual(validate_view(ir, self.root), [])
             for engine in engines:
                 with self.subTest(profile=ir["profile"], engine=engine):
                     source = self.root / (ir["profile"] + "." + names[engine])

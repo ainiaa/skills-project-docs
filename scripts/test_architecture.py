@@ -331,27 +331,91 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(mermaid.returncode, 0, mermaid.stdout + mermaid.stderr)
         self.assertEqual(json.loads(mermaid.stdout)["rendererChecks"], {"mermaid": "pass"})
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.mmd"})
+                         {".architecture-render.json", "architecture.ir.json", "architecture.mmd"})
         drawio = subprocess.run([*base, "--format", "drawio", "--drawio-cli", str(engine)],
                                 text=True, capture_output=True)
         self.assertEqual(drawio.returncode, 0, drawio.stdout + drawio.stderr)
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.drawio"})
+                         {".architecture-render.json", "architecture.ir.json", "architecture.drawio"})
         svg = subprocess.run([*base, "--format", "mermaid", "--svg-for", "mermaid",
                               "--mermaid-cli", str(engine)],
                              text=True, capture_output=True)
         self.assertEqual(svg.returncode, 0, svg.stdout + svg.stderr)
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.mmd", "architecture.mermaid.svg"})
+                         {".architecture-render.json", "architecture.ir.json", "architecture.mmd", "architecture.mermaid.svg"})
         mixed = subprocess.run([*base, "--format", "mermaid", "--format", "drawio",
                                 "--svg-for", "mermaid", "--mermaid-cli", str(engine),
                                 "--drawio-cli", str(engine)], text=True, capture_output=True)
         self.assertEqual(mixed.returncode, 0, mixed.stdout + mixed.stderr)
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.mmd", "architecture.drawio",
+                         {".architecture-render.json", "architecture.ir.json", "architecture.mmd", "architecture.drawio",
                           "architecture.mermaid.svg"})
 
-    def test_archify_failure_does_not_leave_stale_html(self):
+    def test_render_refuses_to_replace_inputs_or_remove_cited_files(self):
+        output = self.root / "output"
+        output.mkdir()
+        evidence = output / "architecture.puml"
+        evidence.write_text("participant Orders\n")
+        ir_path = self.root / "ir.json"
+        command = [sys.executable, str(Path(__file__).with_name("generate_architecture.py")),
+                   "render", "--source", str(self.root), "--output", str(output),
+                   "--format", "mermaid", "--mermaid-cli", str(self.root / "absent")]
+        self.ir['domains'][0]['evidence'] = [{"path": "output/architecture.puml", "line": 1, "quote": "participant Orders"}]
+        ir_path.write_text(json.dumps(self.ir))
+        result = subprocess.run([*command, "--ir", str(ir_path)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("overlaps", result.stdout)
+        self.assertEqual(evidence.read_text(), "participant Orders\n")
+
+        self.ir['domains'][0]['evidence'] = [{"path": "src/OrderController.java", "line": 2, "quote": "class OrderController"}]
+        reserved = output / "architecture.ir.json"
+        original = json.dumps(self.ir)
+        reserved.write_text(original)
+        result = subprocess.run([*command, "--ir", str(reserved)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn("overlaps", result.stdout)
+        self.assertEqual(reserved.read_text(), original)
+
+    def test_render_rechecks_source_and_ir_before_publishing(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from generate_architecture import main
+
+        output = self.root / 'output'
+        evidence = self.root / 'src/OrderController.java'
+        original = evidence.read_bytes()
+        source = self.root / 'view.json'
+        frozen = json.dumps(self.ir)
+        command = ['render', '--source', str(self.root), '--ir', str(source), '--output', str(output),
+                   '--format', 'mermaid', '--mermaid-cli', sys.executable, '--export-for', 'mermaid:svg']
+
+        def execute(change):
+            def render(_kind, _engine, _input, target):
+                if change == 'source':
+                    evidence.write_text('class Renamed {}\n')
+                if change == 'IR':
+                    source.write_text(json.dumps(dict(self.ir, summary='changed during rendering')))
+                target.write_text('<svg xmlns="http://www.w3.org/2000/svg"><text>Fixture</text></svg>')
+
+            stdout = StringIO()
+            with patch('generate_architecture._check_diagram', side_effect=render), redirect_stdout(stdout):
+                status = main(command)
+            return status, json.loads(stdout.getvalue())
+
+        source.write_text(frozen)
+        self.assertEqual(execute(None)[0], 0)
+        previous = {path.name: path.read_bytes() for path in output.iterdir()}
+        for change in ('source', 'IR'):
+            with self.subTest(change=change):
+                source.write_text(frozen)
+                evidence.write_bytes(original)
+                status, receipt = execute(change)
+                self.assertEqual(status, 1, receipt)
+                self.assertFalse(receipt['valid'])
+                self.assertIn('changed before publication', ' '.join(receipt['problems']))
+                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, previous)
+
+    def test_archify_failure_preserves_last_valid_html(self):
         ir_path = self.root / "ir.json"
         output = self.root / "output"
         ir_path.write_text(json.dumps(self.ir), encoding="utf-8")
@@ -373,18 +437,19 @@ class ArchitectureTests(unittest.TestCase):
         self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
         self.assertTrue(json.loads(first.stdout).get("archifyRendered"))
         self.assertTrue((output / "architecture.archify.html").is_file())
+        original = {path.name: path.read_bytes() for path in output.iterdir()}
         self.ir["summary"] = "updated"
         ir_path.write_text(json.dumps(self.ir), encoding="utf-8")
         failed = subprocess.run(command, text=True, capture_output=True,
                                 env=dict(environment, FAIL_ARCHIFY="1"))
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse(json.loads(failed.stdout).get("archifyRendered", True))
-        self.assertFalse((output / "architecture.archify.html").exists())
-        self.assertEqual(json.loads((output / "architecture.ir.json").read_text(encoding="utf-8"))["summary"], "updated")
+        self.assertFalse(json.loads(failed.stdout)["valid"])
+        self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, original)
         malformed = subprocess.run(command, text=True, capture_output=True,
                                    env=dict(environment, BAD_RECEIPT="1"))
         self.assertNotEqual(malformed.returncode, 0)
-        self.assertFalse((output / "architecture.archify.html").exists())
+        self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, original)
 
     def test_official_renderer_gate_requires_svg_and_cleans_failed_output(self):
         ir_path = self.root / "ir.json"
@@ -419,7 +484,7 @@ class ArchitectureTests(unittest.TestCase):
                                 env=dict(os.environ, FAIL_RENDERER="plantuml"))
         self.assertNotEqual(failed.returncode, 0)
         self.assertEqual(json.loads(failed.stdout)["rendererChecks"]["plantuml"], "fail")
-        self.assertFalse((output / "architecture.plantuml.svg").exists())
+        self.assertTrue((output / "architecture.plantuml.svg").exists())
         self.assertTrue((output / "architecture.mermaid.svg").exists())
 
     def test_renderer_gate_rejects_missing_cli_and_invalid_svg(self):
@@ -441,6 +506,8 @@ class ArchitectureTests(unittest.TestCase):
         self.assertFalse((output / "architecture.mermaid.svg").exists())
 
     def test_requested_raster_and_pdf_exports_are_checked_and_cleaned(self):
+        from test_diagram_file_fixtures import JPEG, pdf_bytes
+
         ir_path = self.root / "ir.json"
         ir_path.write_text(json.dumps(self.ir), encoding="utf-8")
         output = self.root / "output"
@@ -460,9 +527,9 @@ class ArchitectureTests(unittest.TestCase):
             'if os.environ.get("FAIL_FORMAT") == kind + ":" + fmt: sys.exit(3)\n'
             'if os.environ.get("BAD_FORMAT") == kind + ":" + fmt: target.write_bytes(b"bad"); sys.exit(0)\n'
             'data = {"svg": b"<svg xmlns=\\"http://www.w3.org/2000/svg\\"><text>diagram</text></svg>",\n'
-            '        "png": b"\\x89PNG\\r\\n\\x1a\\n" + b"\\0\\0\\0\\rIHDR" + b"\\0\\0\\0\\x01\\0\\0\\0\\x01",\n'
-            '        "jpg": b"\\xff\\xd8\\xff\\xe0" + b"fake" + b"\\xff\\xd9",\n'
-            '        "pdf": b"%PDF-1.4\\n" + b"fake" + b"\\n%%EOF"}\n'
+            '        "png": bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010802000000907753de0000000c49444154789c63f8cfc0000003010100c9fe92ef0000000049454e44ae426082"),\n'
+            f'        "jpg": {JPEG!r},\n'
+            f'        "pdf": {pdf_bytes()!r}}}\n'
             'target.write_bytes(data[fmt])\n', encoding="utf-8")
         engine.chmod(0o755)
         base = [sys.executable, str(Path(__file__).with_name("generate_architecture.py")),
@@ -489,23 +556,23 @@ class ArchitectureTests(unittest.TestCase):
         failed = subprocess.run(requested, text=True, capture_output=True,
                                 env=dict(os.environ, FAIL_FORMAT="drawio:jpg"))
         self.assertNotEqual(failed.returncode, 0)
-        self.assertFalse((output / "architecture.drawio.jpg").exists())
+        self.assertTrue((output / "architecture.drawio.jpg").exists())
         self.assertNotIn(str((output / "architecture.drawio.jpg").resolve()),
                          json.loads(failed.stdout)["artifacts"])
         invalid = subprocess.run(requested, text=True, capture_output=True,
                                  env=dict(os.environ, BAD_FORMAT="mermaid:pdf"))
         self.assertNotEqual(invalid.returncode, 0)
-        self.assertFalse((output / "architecture.mermaid.pdf").exists())
+        self.assertTrue((output / "architecture.mermaid.pdf").exists())
         self.assertEqual(json.loads(invalid.stdout)["rendererChecks"]["mermaid"], "fail")
         unavailable = subprocess.run([*base, "--format", "mermaid", "--export-for", "mermaid:png",
                                       "--mermaid-cli", str(self.root / "missing")], text=True, capture_output=True)
         self.assertNotEqual(unavailable.returncode, 0)
-        self.assertFalse((output / "architecture.mermaid.png").exists())
+        self.assertTrue((output / "architecture.mermaid.png").exists())
         shrunk = subprocess.run([*base, "--format", "mermaid", "--mermaid-cli", str(engine)],
                                 text=True, capture_output=True)
         self.assertEqual(shrunk.returncode, 0, shrunk.stdout + shrunk.stderr)
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.mmd"})
+                         {".architecture-render.json", "architecture.ir.json", "architecture.mmd"})
 
     def test_export_requests_reject_unsupported_or_unselected_pairs(self):
         ir_path = self.root / "ir.json"
@@ -580,7 +647,7 @@ class ArchitectureTests(unittest.TestCase):
                                   text=True, capture_output=True, timeout=120)
         self.assertEqual(pdf_only.returncode, 0, pdf_only.stdout + pdf_only.stderr)
         self.assertEqual({path.name for path in output.iterdir()},
-                         {"architecture.ir.json", "architecture.puml", "architecture.plantuml.pdf"})
+                         {".architecture-render.json", "architecture.ir.json", "architecture.puml", "architecture.plantuml.pdf"})
 
     @unittest.skipUnless(os.environ.get("ARCHIFY_OFFICIAL_CLI"), "official Archify CLI is not configured")
     def test_official_archify_validates_and_checks_adapter_output(self):
@@ -651,7 +718,7 @@ class ArchitectureTests(unittest.TestCase):
                                         env=dict(os.environ, ARCHIFY_CHROME=str(self.root / "absent-chrome")))
             self.assertNotEqual(no_browser.returncode, 0)
             self.assertIn("Chrome/Chromium", json.loads(no_browser.stdout)["problems"][0])
-            self.assertFalse((output / "architecture.archify.png").exists())
+            self.assertTrue((output / "architecture.archify.png").exists())
             self.assertTrue(html.is_file())
             native_only = subprocess.run(command, text=True, capture_output=True, timeout=30)
             self.assertEqual(native_only.returncode, 0, native_only.stdout + native_only.stderr)

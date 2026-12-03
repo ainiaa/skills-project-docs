@@ -2,12 +2,17 @@ import contextlib
 import hashlib
 import io
 import json
+import os
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from api_document_ir import ApiDocument, Schema
 from generate_api_docs import Endpoint, Field, example_for, gradle_modules, parse_class_from_jar, parse_classes, parse_endpoints, render_curl, render_markdown, render_postman, scan_java_document, unresolved_types
@@ -65,6 +70,792 @@ class ApiModuleBoundaryTests(unittest.TestCase):
 
 
 class ParseEndpointsTest(unittest.TestCase):
+    def test_java_multiple_controllers_resolve_all_gradle_sources_and_jars_in_either_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            controllers, sources, build_files = [], [], []
+            home = root / "home"
+            for name in ("alpha", "beta"):
+                project = root / name
+                source = project / "service/src/main/java"
+                model = project / "models/src/main/java"
+                source.mkdir(parents=True)
+                model.mkdir(parents=True)
+                (project / "settings.gradle").write_text("include ':service', ':models'\n")
+                (project / "models/build.gradle").write_text("plugins { id 'java' }\n")
+                build = project / "service/build.gradle"
+                build.write_text(f"dependencies {{ implementation project(':models'); implementation 'test:{name}:1.0' }}\n")
+                build_files.append(build)
+                (model / "SourceDto.java").write_text(f"package shared.model; public class SourceDto {{ public String {name}Source; }}")
+                binary_source = project / "BinaryDto.java"
+                binary_source.write_text(f"package cached.shared; public class BinaryDto {{ public String {name}Binary; }}")
+                cache = home / f".gradle/caches/modules-2/files-2.1/test/{name}/1.0/fixture"
+                cache.mkdir(parents=True)
+                classes = project / "classes"
+                subprocess.run(["javac", "-d", str(classes), str(binary_source)], check=True, capture_output=True)
+                subprocess.run(["jar", "--create", "--file", str(cache / f"{name}.jar"), "-C", str(classes), "."],
+                               check=True, capture_output=True)
+                binary_source.unlink()
+                controller = source / "Controller.java"
+                controller.write_text(f'package {name}; import cached.shared.BinaryDto; import shared.model.SourceDto; @RestController class Controller {{'
+                                      f' @GetMapping("/{name}/source") java.util.List<SourceDto> source() {{ return null; }}'
+                                      f' @GetMapping("/{name}/binary") BinaryDto binary() {{ return null; }} }}')
+                controllers.append(controller)
+                sources.append(source)
+            command = [sys.executable, str(Path(__file__).with_name("generate_api_docs.py")), "--no-codegraph"]
+            env = {**os.environ, "HOME": str(home)}
+            outputs = []
+            for index, order in enumerate((controllers, list(reversed(controllers)))):
+                scan = sources if index == 0 else [root]
+                args = command + [item for source in scan for item in ("--source", str(source))]
+                args += [item for controller in order for item in ("--controller", str(controller))]
+                output = root / f"api-{index}.md"
+                result = subprocess.run(args + ["--output-file", str(output)], env=env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                markdown = output.read_text()
+                for name, other in (("alpha", "beta"), ("beta", "alpha")):
+                    for kind in ("source", "binary"):
+                        section = markdown.split(f'/{name}/{kind}\n', 1)[1].split('\n# ', 1)[0]
+                        self.assertIn(name + kind.title(), section)
+                        self.assertNotIn(other + kind.title(), section)
+                outputs.append(markdown)
+                guarded = build_files[1-index]
+                original = guarded.read_bytes()
+                rejected = subprocess.run(args + ["--output-file", str(guarded)], env=env, capture_output=True, text=True)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn("output would overwrite source input", rejected.stderr)
+                self.assertEqual(guarded.read_bytes(), original)
+            self.assertEqual(*outputs)
+
+    def test_fastapi_reexports_preserve_router_mounts_and_response_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "domain.py").write_text('from pydantic import BaseModel\nclass Order(BaseModel):\n    reference: str\n')
+            (root / "orders.py").write_text(textwrap.dedent('''
+                from fastapi import APIRouter
+                router = APIRouter(prefix="/sales")
+                @router.get("/orders")
+                def orders(): pass
+            '''))
+            (root / "exports.py").write_text("from domain import Order as PublicOrder\nfrom orders import router as PublicRouter\n")
+            (root / "api.py").write_text(textwrap.dedent('''
+                from fastapi import FastAPI
+                from exports import PublicOrder as Contract, PublicRouter as RouteAlias
+                app = FastAPI()
+                app.include_router(RouteAlias, prefix="/v1")
+                @app.get("/one", response_model=Contract)
+                def one(): pass
+                @app.get("/many", response_model=list[Contract])
+                def many(): pass
+                @RouteAlias.get("/alias")
+                def alias() -> Contract: pass
+            '''))
+            document = scan_python_document([root])
+        endpoints = {item.path: item for item in document.endpoints}
+        self.assertEqual(set(endpoints), {"/v1/sales/orders", "/v1/sales/alias", "/one", "/many"})
+        for path in ("/one", "/many", "/v1/sales/alias"):
+            self.assertEqual(endpoints[path].response_schema_id, "python:domain.Order")
+        leaf = document.response_ref(endpoints["/many"]).arguments[0]
+        self.assertEqual(leaf.schema_id, "python:domain.Order")
+        self.assertIn("reference", render_markdown(document, "http://localhost:8000"))
+
+    def test_java_changed_uses_scoped_dto_source_for_identically_named_types(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            sources, controllers = {}, []
+            for project in ('alpha', 'beta'):
+                build = root / project
+                source = build / 'src/main/java'
+                source.mkdir(parents=True)
+                (build / 'settings.gradle').touch()
+                (build / 'build.gradle').touch()
+                dto = source / 'Item.java'
+                dto.write_text(f'package shared; class Item {{ String {project}; }}')
+                sources[project] = dto
+                controller = source / 'ExampleController.java'
+                controller.write_text(f'package {project}; import shared.Item; @RestController class ExampleController {{'
+                                      f' @GetMapping("/{project}") java.util.List<Item> items() {{ return null; }} }}')
+                controllers.append(controller)
+            discovery = root / 'discovery.json'
+            discovery.write_text(json.dumps({'locate': {'Item': [
+                {'path': str(dto), 'kind': 'class', 'line': 1, 'qualified_name': 'shared.Item'}
+                for dto in sources.values()]}}))
+            output = root / 'api.md'
+            command = [sys.executable, str(Path(__file__).with_name('generate_api_docs.py')),
+                       '--source', str(root), '--output-file', str(output)]
+            command += [argument for path in controllers for argument in ('--controller', str(path))]
+            for project, dto in sources.items():
+                with self.subTest(project=project):
+                    result = subprocess.run(command + ['--changed', str(dto)], capture_output=True, text=True,
+                                            env={**os.environ, 'API_SAVIOR_FAKE_ENGINE': str(discovery)})
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    routes = {line for line in output.read_text().splitlines() if line in ('/alpha', '/beta')}
+                    self.assertEqual(routes, {f'/{project}'})
+
+    def test_java_scanner_passes_large_path_lists_outside_process_arguments(self):
+        with tempfile.TemporaryDirectory(prefix='java 源码 with spaces ') as directory:
+            root = Path(directory)
+            controller = root / 'Controller.java'
+            controller.write_text('@RestController class Controller { @GetMapping("/items") String items() { return null; } }')
+            sources = [controller]
+            for index in range(64):
+                path = root / f'Empty{index:03d}.java'
+                path.touch()
+                sources.append(path)
+            run = subprocess.run
+
+            def enforce_argv_limit(command, *args, **kwargs):
+                if command[0] == 'java' and sum(len(os.fsencode(arg)) + 1 for arg in command) > 4096:
+                    raise OSError(7, 'Argument list too long')
+                return run(command, *args, **kwargs)
+
+            with patch('java_spring_adapter.subprocess.run', side_effect=enforce_argv_limit):
+                document = scan_java_document(sources, [controller])
+            self.assertEqual([endpoint.path for endpoint in document.endpoints], ['/items'])
+
+    def test_java_scan_rejects_ambiguous_qualified_types_without_controller_scope(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for project in ('alpha', 'beta'):
+                path = root / project
+                path.mkdir()
+                (path / 'Item.java').write_text(f'package shared; class Item {{ String {project}; }}')
+            (root / 'Controller.java').write_text('import shared.Item; @RestController class Controller {'
+                                                  ' @GetMapping("/items") Item items() { return null; } }')
+            output = root / 'api.md'
+            command = [sys.executable, str(Path(__file__).with_name('generate_api_docs.py')),
+                       '--source', str(root), '--no-codegraph', '--output-file', str(output)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertIn('ambiguous Java type: shared.Item', result.stderr)
+            self.assertFalse(output.exists())
+
+    def test_java_api_publication_protects_gradle_inputs_and_their_hardlinks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = root / "service"
+            shared = root / "shared"
+            sources = service / "src/main/java"
+            sources.mkdir(parents=True)
+            (shared / "src/main/java").mkdir(parents=True)
+            controller = sources / "OrderController.java"
+            controller.write_text('@RestController class OrderController { @GetMapping("/orders") void orders() {} }')
+            inputs = {
+                root / "settings.gradle.kts": 'rootProject.name = "orders"\ninclude(":service", ":shared")',
+                service / "build.gradle": "dependencies { implementation project(':shared') }",
+                shared / "build.gradle.kts": 'plugins { java }',
+            }
+            for target, contents in inputs.items():
+                target.write_text(contents)
+            aliased = root / "build-copy.md"
+            aliased.hardlink_to(shared / "build.gradle.kts")
+            command = [sys.executable, str(Path(__file__).with_name("generate_api_docs.py")),
+                       "--source", str(sources), "--controller", str(controller), "--endpoint", "orders", "--no-codegraph"]
+            control = root / "orders.md"
+            result = subprocess.run(command + ["--output-file", str(control)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("/orders", control.read_text())
+            for target in (*inputs, aliased):
+                with self.subTest(target=target):
+                    result = subprocess.run(command + ["--output-file", str(target)], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("output would overwrite source input", result.stderr)
+                    for source, contents in inputs.items():
+                        self.assertEqual(source.read_text(), contents)
+
+    def test_fastapi_uses_values_captured_by_earlier_assignments_across_modules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "settings.py").write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import Depends, Header, Query
+                PATH = "/early"
+                SAVED_PATH = PATH
+                PATH = PATH + "/later"
+                QUERY = Annotated[int, Query(alias="early")]
+                SavedQuery = QUERY
+                QUERY = Annotated[int, Query(alias="late")]
+                def early(value: Annotated[str, Header(alias="X-Early")]): pass
+                def late(value: Annotated[str, Header(alias="X-Late")]): pass
+                DEPS = [Depends(early)]
+                SAVED_DEPS = DEPS
+                DEPS = [Depends(late)]
+            '''))
+            (root / "reexport.py").write_text("from settings import SAVED_PATH, SavedQuery, SAVED_DEPS\n")
+            (root / "api.py").write_text(textwrap.dedent('''
+                from fastapi import FastAPI
+                from settings import PATH
+                from reexport import SAVED_PATH, SavedQuery, SAVED_DEPS
+                app = FastAPI()
+                @app.get(SAVED_PATH, dependencies=SAVED_DEPS)
+                def earlier(value: SavedQuery): pass
+                @app.get(PATH)
+                def later(): pass
+            '''))
+            document = scan_python_document([root])
+        endpoints = {endpoint.name: endpoint for endpoint in document.endpoints}
+        self.assertEqual({name: endpoint.path for name, endpoint in endpoints.items()},
+                         {"earlier": "/early", "later": "/early/later"})
+        self.assertEqual({field.wire_name for field in endpoints["earlier"].parameters}, {"early", "X-Early"})
+
+    def test_fastapi_does_not_backfill_an_eager_reference_to_a_later_assignment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "api.py"
+            source.write_text(textwrap.dedent('''
+                from fastapi import FastAPI
+                app = FastAPI()
+                SAVED = FUTURE
+                FUTURE = "/future"
+                @app.get(SAVED)
+                def unresolved(): pass
+                @app.get(FUTURE)
+                def resolved(): pass
+            '''))
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                document = scan_python_document([source])
+        self.assertEqual([(item.name, item.path) for item in document.endpoints], [("resolved", "/future")])
+        self.assertIn("unresolved FastAPI mapping", stderr.getvalue())
+
+    def test_fastapi_constant_history_tracks_imports_and_local_rebinding_in_order(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "settings.py").write_text('VALUE = "/imported"\n')
+            (root / "api.py").write_text(textwrap.dedent('''
+                from fastapi import FastAPI
+                VALUE = "/local"
+                SAVED_LOCAL = VALUE
+                from settings import VALUE
+                SAVED_IMPORT = VALUE
+                VALUE = "/rebound"
+                app = FastAPI()
+                @app.get(SAVED_LOCAL)
+                def local(): pass
+                @app.get(SAVED_IMPORT)
+                def imported(): pass
+                @app.get(VALUE)
+                def rebound(): pass
+            '''))
+            document = scan_python_document([root])
+        self.assertEqual({item.name: item.path for item in document.endpoints},
+                         {"local": "/local", "imported": "/imported", "rebound": "/rebound"})
+
+    def test_fastapi_query_model_field_annotation_keeps_the_values_visible_to_its_class(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "api.py"
+            source.write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import FastAPI, Query
+                from pydantic import BaseModel, Field
+                Wire = Annotated[str, Field(alias="owner-before")]
+                class Filter(BaseModel):
+                    owner: Wire
+                Wire = Annotated[str, Field(alias="owner-after")]
+                app = FastAPI()
+                @app.get("/items")
+                def items(filters: Annotated[Filter, Query()]): pass
+            '''))
+            document = scan_python_document([source])
+        fields = document.endpoints[0].parameters
+        self.assertEqual([(field.name, field.wire_name) for field in fields], [("owner", "owner-before")])
+
+    def test_api_publication_rejects_portable_path_conflicts_before_creating_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items(): pass\n')
+            output = root / "generated"
+            command = [sys.executable, str(Path(__file__).with_name("generate_api_docs.py")), "--language", "python",
+                       "--source", str(source), "--output", str(output), "--no-codegraph"]
+            for destination in (output / "POSTMAN-COLLECTION.JSON", output / "poſtman-collection.json",
+                                output / "API-DOCS.MD" / "nested.md"):
+                with self.subTest(destination=destination):
+                    result = subprocess.run(command + ["--output-file", str(destination)], capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn("output paths collide", result.stderr)
+                    self.assertFalse(output.exists())
+            same = subprocess.run(command + ["--output-file", str(output / "api-docs.md")],
+                                  capture_output=True, text=True)
+            self.assertEqual(same.returncode, 0, same.stderr)
+
+    def test_api_publication_keeps_a_valid_max_length_basename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items(): pass\n')
+            target = root / ("a" * 252 + ".md")
+            target.write_text("previous output")
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("generate_api_docs.py")),
+                                     "--language", "python", "--source", str(source),
+                                     "--output-file", str(target), "--no-codegraph"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("/items", target.read_text())
+
+    def test_api_publication_locks_paths_to_the_same_physical_directory_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            output = root / "generated"
+            output.mkdir()
+            alias = root / "GENERATED"
+            if not alias.exists():
+                self.skipTest("requires a case-insensitive filesystem")
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items(): pass\n')
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("generate_api_docs.py")),
+                                     "--language", "python", "--source", str(source), "--output", str(output),
+                                     "--output-file", str(alias / "endpoint.md"), "--no-codegraph"],
+                                    capture_output=True, text=True, timeout=5)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((output / "api-docs.md").read_text(), (output / "endpoint.md").read_text())
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process signals")
+    def test_api_publication_recovers_from_term_and_keeps_a_recovery_manifest_after_kill(self):
+        program = textwrap.dedent("""
+            import sys
+            import time
+            from pathlib import Path
+            sys.path.insert(0, sys.argv.pop())
+            marker = Path(sys.argv.pop())
+            stop_after = Path(sys.argv.pop()).resolve()
+            from generate_api_docs import main
+            original_replace = Path.replace
+            def replace(path, destination):
+                result = original_replace(path, destination)
+                if Path(destination) == stop_after and path.suffix == ".new":
+                    marker.touch()
+                    while True:
+                        time.sleep(0.025)
+                return result
+            Path.replace = replace
+            raise SystemExit(main())
+        """)
+        for second_directory, termination in ((False, signal.SIGTERM), (True, signal.SIGTERM), (True, signal.SIGKILL)):
+            with self.subTest(split=second_directory, termination=termination), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                source = root / "api.py"
+                source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/orders")\ndef orders(): pass\n')
+                output = root / "generated"
+                output.mkdir()
+                previous = {output / "api-docs.md": "previous Markdown", output / "curl.sh": "previous cURL"}
+                for target, content in previous.items():
+                    target.write_text(content)
+                last = root / "other/endpoint.md" if second_directory else output / "api-docs.md"
+                if second_directory:
+                    last.parent.mkdir()
+                marker = root / "ready"
+                command = [sys.executable, "-B", "-c", program, "--language", "python", "--source", str(source),
+                           "--output", str(output), "--no-codegraph"]
+                if second_directory:
+                    command.extend(("--output-file", str(last)))
+                command.extend((str(last), str(marker), str(Path(__file__).resolve().parent)))
+                with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+                    try:
+                        deadline = time.monotonic() + 5
+                        while not marker.exists() and worker.poll() is None and time.monotonic() < deadline:
+                            time.sleep(0.025)
+                        self.assertTrue(marker.exists(), "publisher did not reach the interrupted replacement")
+                        worker.send_signal(termination)
+                        stdout, stderr = worker.communicate(timeout=5)
+                    finally:
+                        if worker.poll() is None:
+                            worker.kill()
+                            worker.communicate(timeout=5)
+                leftovers = list(root.rglob(".api-docs-*/recovery.json"))
+                if termination == signal.SIGTERM:
+                    self.assertEqual(worker.returncode, 128 + termination, stdout + stderr)
+                    for target, content in previous.items():
+                        self.assertEqual(target.read_text(), content)
+                    self.assertFalse((output / "postman-collection.json").exists())
+                    if second_directory:
+                        self.assertFalse(last.exists())
+                    self.assertEqual(leftovers, [])
+                else:
+                    self.assertEqual(worker.returncode, -termination)
+                    self.assertEqual(len(leftovers), 2)
+                    files = json.loads(leftovers[0].read_text())["outputs"]
+                    recovery = {Path(entry["target"]): entry for entry in files}
+                    self.assertEqual(Path(recovery[output / "api-docs.md"]["previous"]).read_text(), "previous Markdown")
+                    self.assertIsNone(recovery[last]["previous"])
+                    self.assertFalse(Path(recovery[last]["staged"]).exists())
+
+    def test_api_publication_reports_cleanup_warning_and_preserves_write_failure(self):
+        from generate_api_docs import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source, output = root / 'app.py', root / 'out'
+            program = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/{route}")\ndef route(): pass\n'
+            source.write_text(program.replace('{route}', 'original'))
+            argv = ['generate_api_docs.py', '--language', 'python', '--source', str(source),
+                    '--output', str(output), '--no-codegraph']
+            remove, replace = shutil.rmtree, Path.replace
+
+            def fail_cleanup(path, *args, **kwargs):
+                if Path(path).name.startswith('.api-docs-'):
+                    raise PermissionError('injected temporary cleanup failure')
+                return remove(path, *args, **kwargs)
+
+            def fail_write(path, target):
+                if path.suffix == '.new' and target.name == 'postman-collection.json':
+                    raise PermissionError('injected publication failure')
+                return replace(path, target)
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with (patch.object(sys, 'argv', argv), patch.object(shutil, 'rmtree', fail_cleanup),
+                  contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr)):
+                self.assertEqual(main(), 0)
+            self.assertIn('Generated 1 endpoint(s)', stdout.getvalue())
+            self.assertIn('injected temporary cleanup failure', stderr.getvalue())
+            snapshots = {file.name: file.read_bytes() for file in output.iterdir() if file.is_file()}
+            self.assertEqual(set(snapshots), {'api-docs.md', 'postman-collection.json', 'curl.sh'})
+            source.write_text(program.replace('{route}', 'replacement'))
+            stderr = io.StringIO()
+            with (patch.object(sys, 'argv', argv), patch.object(shutil, 'rmtree', fail_cleanup),
+                  patch.object(Path, 'replace', fail_write), contextlib.redirect_stderr(stderr),
+                  self.assertRaises(SystemExit) as error):
+                main()
+            self.assertEqual(error.exception.code, 1)
+            self.assertIn('injected publication failure', stderr.getvalue())
+            self.assertEqual({file.name: file.read_bytes() for file in output.iterdir() if file.is_file()}, snapshots)
+
+    def test_api_publication_protects_backups_if_rollback_itself_fails(self):
+        import generate_api_docs as cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/orders")\ndef orders(): pass\n')
+            output = root / "generated"
+            output.mkdir()
+            original = output / "api-docs.md"
+            original.write_text("previous Markdown")
+            replace = Path.replace
+
+            def fail_publish_and_rollback(path, target):
+                if Path(target).name == "postman-collection.json" or path.suffix == ".old":
+                    raise PermissionError("injected publication or rollback failure")
+                return replace(path, target)
+
+            args = ["generate_api_docs.py", "--language", "python", "--source", str(source),
+                    "--output", str(output), "--no-codegraph"]
+            stderr = io.StringIO()
+            with patch.object(sys, "argv", args), patch.object(Path, "replace", fail_publish_and_rollback), \
+                    contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                cli.main()
+            self.assertIn("Recovery files:", stderr.getvalue())
+            journal, = output.glob(".api-docs-*/recovery.json")
+            copies = json.loads(journal.read_text())["outputs"]
+            previous = next(item["previous"] for item in copies if Path(item["target"]) == original)
+            self.assertEqual(Path(previous).read_text(), "previous Markdown")
+
+    def test_api_directory_lock_fallback_excludes_other_writers_and_output_files(self):
+        import generate_api_docs as cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            lock = root / ".api-docs.writer.lock"
+            with patch.object(cli.os, "name", "nt"), cli.output_directory_lock(root):
+                with self.assertRaises(FileExistsError), cli.output_directory_lock(root):
+                    self.fail("a second writer acquired the lock")
+                with self.assertRaises(OSError):
+                    lock.write_text("an output cannot replace the writer lock")
+            self.assertFalse(lock.exists())
+
+    def test_fastapi_indexes_module_constants_once_for_many_routes(self):
+        import python_fastapi_adapter as adapter
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "prefixes.py").write_text('PREFIX = "/external"\n')
+            route_source = ["from fastapi import FastAPI", "from prefixes import PREFIX", "app = FastAPI()"]
+            for index in range(128):
+                route_source.extend([f'PATH = PREFIX + "/item-{index}"', "@app.get(PATH)",
+                                     f"def route_{index}(): pass"])
+            (root / "api.py").write_text("\n".join(route_source))
+            with patch.object(adapter, "module_constants", wraps=adapter.module_constants) as index_module:
+                result = adapter.scan_python_document([root])
+            self.assertEqual({endpoint.path for endpoint in result.endpoints},
+                             {f"/external/item-{index}" for index in range(128)})
+            self.assertEqual(index_module.call_count, 2)
+
+    def test_fastapi_keeps_module_histories_separate_across_source_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = []
+            for prefix in ("one", "two"):
+                source = root / prefix
+                source.mkdir()
+                inputs.append(source)
+                (source / "api.py").write_text(textwrap.dedent(f'''
+                    from fastapi import FastAPI
+                    app = FastAPI()
+                    PATH = "/{prefix}"
+                    @app.get(PATH)
+                    def item(): pass
+                '''))
+            document = scan_python_document(inputs)
+        self.assertEqual([endpoint.path for endpoint in document.endpoints], ["/one", "/two"])
+
+    def test_fastapi_same_name_modules_keep_routes_models_and_dependencies_per_source_root(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sources = []
+            for label, constructor in (("first", "Application"), ("second", "Boot")):
+                service = root / label
+                service.mkdir()
+                sources.append(service)
+                (service / "api.py").write_text(textwrap.dedent(f'''
+                    from fastapi import FastAPI as {constructor}
+                    from routes import router
+                    {label}_app = {constructor}()
+                    {label}_app.include_router(router, prefix="/{label}")
+                '''))
+                (service / "routes.py").write_text(textwrap.dedent('''
+                    from fastapi import APIRouter, Depends
+                    from helpers import auth
+                    import models
+                    router = APIRouter()
+                    @router.post("/items")
+                    def save(payload: models.Payload, token=Depends(auth)) -> models.Payload: pass
+                '''))
+                (service / "models.py").write_text(textwrap.dedent(f'''
+                    from pydantic import BaseModel
+                    PATH = "/{label}"
+                    class Payload(BaseModel):
+                        {label}_field: str
+                '''))
+                (service / "helpers.py").write_text(textwrap.dedent(f'''
+                    from fastapi import Header
+                    def auth(token: str = Header(alias="X-{label}")): pass
+                '''))
+            third = root / "third"
+            third.mkdir()
+            sources.append(third)
+            (sources[0] / "unique.py").write_text('PREFIX = "/unique"\n')
+            (third / "consumer.py").write_text(textwrap.dedent('''
+                from fastapi import FastAPI
+                from models import PATH
+                from unique import PREFIX
+                app = FastAPI()
+                @app.get(PATH)
+                def ambiguous(): pass
+                @app.get(PREFIX)
+                def unique_route(): pass
+            '''))
+            for order in (sources, list(reversed(sources))):
+                with self.subTest(order=order):
+                    stderr = io.StringIO()
+                    with contextlib.redirect_stderr(stderr):
+                        doc = scan_python_document(order)
+                    endpoints = {endpoint.path: endpoint for endpoint in doc.endpoints}
+                    self.assertEqual(set(endpoints), {"/first/items", "/second/items", "/unique"})
+                    self.assertIn("ambiguous FastAPI import: models", stderr.getvalue())
+                    for label in ("first", "second"):
+                        endpoint = endpoints[f"/{label}/items"]
+                        self.assertEqual([field.wire_name for field in endpoint.parameters], [f"X-{label}"])
+                        self.assertEqual(endpoint.request_body.schema_id, endpoint.response_schema_id)
+                        schema = doc.schemas[endpoint.response_schema_id]
+                        self.assertEqual([field.name for field in schema.fields], [f"{label}_field"])
+                        self.assertEqual(schema.source_files, (str((root / label / "models.py").resolve()),))
+
+    def test_fastapi_parameter_markers_and_dependencies_keep_definition_time_bindings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "api.py"
+            source.write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import FastAPI, Depends, Depends as Inject, Query as Marker
+                app = FastAPI()
+                SavedMarker = Marker
+                Argument = Annotated[int, SavedMarker(alias="argument")]
+                def listing(token: str = Marker(alias="list-before")): pass
+                def aliased(token: str = Marker(alias="alias-before")): pass
+                def direct(token: str = Marker(alias="default-before")): pass
+                SavedDependency = Annotated[str, Inject(aliased)]
+                SavedList = [Inject(listing)]
+                @app.get("/before", dependencies=SavedList)
+                def before(value: Argument, extra: SavedDependency, token=Inject(direct)): pass
+                from fastapi import Header as Marker, Query as Inject
+                def listing(token: str = Marker(alias="list-after")): pass
+                def aliased(token: str = Marker(alias="alias-after")): pass
+                async def direct(token: str = Marker(alias="default-after")): pass
+                @app.get("/after", dependencies=SavedList)
+                def after(token=Depends(direct)): pass
+            '''))
+            document = scan_python_document([source])
+        parameters = {endpoint.path: {(field.location, field.wire_name) for field in endpoint.parameters}
+                      for endpoint in document.endpoints}
+        self.assertEqual(parameters["/before"], {("query", name) for name in
+                                                    ("argument", "list-before", "alias-before", "default-before")})
+        self.assertEqual(parameters["/after"], {("query", "list-before"), ("header", "default-after")})
+
+    def test_fastapi_reusable_annotations_keep_declaring_module_bindings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "declared.py").write_text(textwrap.dedent('''
+                from typing import Annotated, TypeAlias
+                from fastapi import Query as Search, Depends as Dependency
+                from pydantic import BaseModel, Field
+                class Filter(BaseModel):
+                    owner: str = Field(alias="owner-id")
+                def shared(needle: Annotated[str, Search(alias="search")]): pass
+                FilterQuery: TypeAlias = Annotated[Filter, Search()]
+                Shared: TypeAlias = Annotated[object, Dependency(shared)]
+            '''))
+            (root / "exported.py").write_text("from declared import FilterQuery as SearchQuery, Shared\n")
+            (root / "api.py").write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import FastAPI, Query
+                from exported import SearchQuery, Shared as SharedAlias
+                from unscanned import Unknown
+                app = FastAPI()
+                Selection = SearchQuery
+                Local = Annotated[int, Query(alias="page-size")]
+                BadQuery = Annotated[Unknown, Query()]
+                First = Second
+                Second = First
+                @app.get("/search")
+                def search(selection: Selection): pass
+                @app.get("/dependency")
+                def dependency(value: SharedAlias): pass
+                @app.get("/local")
+                def local(count: Local = 4): pass
+                Local = Annotated[int, Query(alias="new-size")]
+                @app.get("/new")
+                def new(count: Local = 5): pass
+                @app.get("/unknown")
+                def unknown(value: BadQuery): pass
+                @app.get("/cycle")
+                def cycle(value: First): pass
+            '''))
+            document = scan_python_document([root])
+        expected = {"search": ["owner-id"], "dependency": ["search"], "local": ["page-size"], "new": ["new-size"]}
+        for endpoint in document.endpoints:
+            if endpoint.name in expected:
+                self.assertEqual([field.wire_name for field in endpoint.parameters], expected[endpoint.name])
+                self.assertIsNone(endpoint.request_body)
+            else:
+                self.assertEqual([field.location for field in endpoint.parameters], ["unresolved"])
+        base = "http://localhost:8000"
+        curl = render_curl(document, base)
+        for expected_text in ("owner-id=", "search=", "page-size=4", "new-size=5", "查询类型未解析", "参数类型别名未解析"):
+            self.assertIn(expected_text, curl)
+        for wrong_text in ("selection=", "count=", "value="):
+            self.assertNotIn(wrong_text, curl)
+        items = {item["name"]: item["request"] for item in render_postman(document, base)["item"]}
+        self.assertIn("参数类型别名未解析", items["cycle"]["description"])
+
+    def test_changed_tracks_query_model_and_its_inherited_declarations(self):
+        from discovery import FakeEngine
+        from generate_api_docs import affected_endpoints
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            base, model, other = (root / name for name in ("base.py", "filters.py", "other.py"))
+            base.write_text("from pydantic import BaseModel\nclass Common(BaseModel):\n    text: str\n")
+            model.write_text("from base import Common\nclass Filter(Common):\n    limit: int = 10\n")
+            other.write_text("from pydantic import BaseModel\nclass Filter(BaseModel):\n    other: str\n")
+            (root / "api.py").write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import FastAPI, Query
+                from filters import Filter
+                from other import Filter as UnrelatedFilter
+                app = FastAPI()
+                @app.get("/search")
+                def search(params: Annotated[Filter, Query()]): pass
+                @app.post("/search")
+                def save(params: Filter): pass
+                @app.get("/other")
+                def list_other(params: Annotated[UnrelatedFilter, Query()]): pass
+                @app.get("/health")
+                def health(): pass
+            '''))
+            document = scan_python_document([root])
+            engine = FakeEngine({"locate": {
+                "Filter": [{"path": str(path), "kind": "class", "line": 2} for path in (model, other)],
+                "Common": [{"path": str(base), "kind": "class", "line": 2}],
+            }})
+            for changed, expected in ((model, {"search", "save"}), (base, {"search", "save"}),
+                                      (other, {"list_other"})):
+                with self.subTest(changed=changed):
+                    self.assertEqual({endpoint.name for endpoint in affected_endpoints(document, engine, [changed])}, expected)
+
+    def test_cli_refuses_to_overwrite_scanned_source_or_its_path_aliases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs = root / "source"
+            inputs.mkdir()
+            source = inputs / "api.py"
+            contents = 'from fastapi import FastAPI\napp = FastAPI()\n@app.get("/orders")\ndef orders(): pass\n'
+            source.write_text(contents)
+            symlink = root / "linked-source"
+            symlink.symlink_to(inputs, target_is_directory=True)
+            hardlink = root / "same-inode.md"
+            hardlink.hardlink_to(source)
+            command = [sys.executable, str(Path(__file__).with_name("generate_api_docs.py")),
+                       "--language", "python", "--source", str(inputs), "--endpoint", "orders", "--no-codegraph"]
+            for destination in (source, symlink / source.name, hardlink):
+                with self.subTest(destination=destination):
+                    try:
+                        result = subprocess.run(command + ["--output-file", str(destination)], capture_output=True, text=True)
+                        self.assertNotEqual(result.returncode, 0, result.stdout)
+                        self.assertIn("source", result.stderr)
+                        self.assertEqual(source.read_text(), contents)
+                    finally:
+                        source.write_text(contents)
+
+    def test_cli_invalid_output_keeps_existing_artifacts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/orders")\ndef orders(): pass\n')
+            output = root / "generated"
+            output.mkdir()
+            existing = output / "api-docs.md"
+            existing.write_text("previous Markdown\n")
+            (output / "postman-collection.json").mkdir()
+            result = subprocess.run([sys.executable, str(Path(__file__).with_name("generate_api_docs.py")),
+                                     "--language", "python", "--source", str(source), "--output", str(output),
+                                     "--no-codegraph"], capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(existing.read_text(), "previous Markdown\n")
+            self.assertFalse((output / "curl.sh").exists())
+
+    def test_cli_rolls_back_already_replaced_outputs_on_publish_error(self):
+        import generate_api_docs as cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / "api.py"
+            source.write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/orders")\ndef orders(): pass\n')
+            output = root / "generated"
+            output.mkdir()
+            existing = output / "api-docs.md"
+            existing.write_text("previous Markdown\n")
+            existing.chmod(0o640)
+            collection = output / "postman-collection.json"
+            collection.write_text("previous Postman\n")
+            failed = False
+            original_replace = Path.replace
+
+            def replace(path, destination):
+                nonlocal failed
+                if Path(destination) == collection.resolve() and not failed:
+                    failed = True
+                    raise PermissionError("injected publish failure")
+                return original_replace(path, destination)
+
+            argv = ["generate_api_docs.py", "--language", "python", "--source", str(source),
+                    "--output", str(output), "--no-codegraph"]
+            with patch.object(sys, "argv", argv), patch.object(Path, "replace", replace):
+                with self.assertRaises(SystemExit) as error:
+                    cli.main()
+            self.assertTrue(failed)
+            self.assertEqual(error.exception.code, 1)
+            self.assertEqual(existing.read_text(), "previous Markdown\n")
+            self.assertEqual(existing.stat().st_mode & 0o777, 0o640)
+            self.assertEqual(collection.read_text(), "previous Postman\n")
+            self.assertFalse((output / "curl.sh").exists())
+
     def test_cli_generates_aligned_markdown_postman_and_curl(self):
         source = '''
             package example;
@@ -505,6 +1296,94 @@ class ParseEndpointsTest(unittest.TestCase):
         self.assertEqual("/users", document.endpoints[0].path)
         self.assertEqual("CreateUser", document.endpoints[0].request_body.type_name)
         self.assertIn("python:api.CreateUser", document.schemas)
+
+    def test_fastapi_query_model_and_trailing_slash_keep_wire_contract(self):
+        source = '''
+            from typing import Annotated
+            from fastapi import FastAPI, APIRouter, Query
+            from pydantic import BaseModel, Field
+            app = FastAPI(redirect_slashes=False)
+            router = APIRouter(prefix="/v1")
+            class Filter(BaseModel):
+                owner: str
+                limit: int = Field(10, alias="page-size")
+                include_archived: bool = False
+            @router.get("/items/")
+            def items(filters: Annotated[Filter, Query()]): pass
+            @router.get("/")
+            def index(): pass
+            @router.get("")
+            def index_without_slash(): pass
+            @router.post("/items")
+            def create(payload: Filter): pass
+            app.include_router(router)
+        '''
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "api.py")
+            path.write_text(textwrap.dedent(source), encoding="utf-8")
+            endpoints = {endpoint.name: endpoint for endpoint in scan_python_document([path]).endpoints}
+        items = endpoints["items"]
+        self.assertEqual(items.path, "/v1/items/")
+        self.assertEqual(endpoints["index"].path, "/v1/")
+        self.assertEqual(endpoints["index_without_slash"].path, "/v1")
+        self.assertIsNotNone(endpoints["create"].request_body)
+        self.assertIsNone(items.request_body)
+        self.assertEqual([(field.name, field.wire_name, field.location, field.required, field.example)
+                          for field in items.parameters],
+                         [("owner", "", "query", True, None), ("limit", "page-size", "query", False, 10),
+                          ("include_archived", "", "query", False, False)])
+
+    def test_fastapi_query_model_inheritance_and_field_metadata_reach_every_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "models.py").write_text(textwrap.dedent('''
+                from enum import Enum
+                from typing import Annotated, ClassVar
+                from pydantic import BaseModel as Model, Field as Parameter
+                from plugin import ExternalMixin
+                class Status(str, Enum):
+                    OPEN = "open"
+                class Common(Model):
+                    owner: Annotated[str, Parameter(alias="owner-id")]
+                    max_size: int = Parameter(15, alias="max-size")
+                    config: ClassVar[str] = "metadata only"
+                class Left(Common):
+                    pass
+                class Right(Common):
+                    max_size: Annotated[int, Parameter(alias="page-size")] = 30
+                class Filter(ExternalMixin, Left, Right):
+                    row_count: Annotated[int, Parameter(alias="row-count")] = 20
+            '''), encoding="utf-8")
+            (root / "api.py").write_text(textwrap.dedent('''
+                from typing import Annotated
+                from fastapi import FastAPI, Query
+                from models import Filter, Status
+                from unscanned import MissingFilter
+                app = FastAPI()
+                @app.get("/items/")
+                def items(filters: Annotated[Filter, Query()]): pass
+                @app.get("/status/")
+                def status(state: Annotated[Status, Query()]=Status.OPEN): pass
+                @app.get("/unknown/")
+                def unknown(filters: Annotated[MissingFilter, Query()]): pass
+            '''), encoding="utf-8")
+            document = scan_python_document([root])
+        items, status, unknown = document.endpoints
+        self.assertIsNone(items.request_body)
+        self.assertEqual([(field.wire_name, field.required, field.example) for field in items.parameters],
+                         [("owner-id", True, None), ("page-size", False, 30), ("row-count", False, 20)])
+        self.assertIn("未解析", unknown.parameters[0].notes)
+        self.assertEqual(status.parameters[0].location, "query")
+        base = "http://localhost:8000"
+        markdown, curl, postman = render_markdown(document, base), render_curl(document, base), render_postman(document, base)
+        self.assertIn("查询类型未解析", markdown)
+        self.assertIn("# filters (MissingFilter)", curl)
+        self.assertIn("查询类型未解析", postman["item"][-1]["request"]["description"])
+        for output in (markdown, curl, json.dumps(postman)):
+            for fragment in ("owner-id=", "page-size=30", "row-count=20"):
+                self.assertIn(fragment, output)
+            for fragment in ("max-size=", "config=", "/unknown/?filters="):
+                self.assertNotIn(fragment, output)
 
     def test_python_fastapi_resolves_imported_model_and_router_prefix(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1679,6 +2558,90 @@ app.include_router(router, dependencies=[Depends(include_auth)])
         self.assertEqual("/r/x", document.endpoints[0].path)
         self.assertEqual({"app_token", "include_token", "router_token", "route_token"},
                          {field.name for field in document.endpoints[0].parameters})
+
+    def test_fastapi_class_dependencies_use_the_source_constructor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'dependency.py').write_text(textwrap.dedent('''\
+                from fastapi import Depends, Header
+
+                def audit(x_trace: str = Header(alias="X-Trace")): pass
+
+                class Search:
+                    def __init__(instance, /, q: str, *, limit: int = 100, token=Depends(audit)):
+                        pass
+
+                    def __call__(self, unrelated: str): pass
+
+                class Empty:
+                    pass
+            '''), encoding='utf-8')
+            (root / 'exports.py').write_text('from dependency import Search as PublicSearch\n', encoding='utf-8')
+            (root / 'app.py').write_text(textwrap.dedent('''\
+                from typing import Annotated
+                from fastapi import Depends, FastAPI
+                from dependency import Empty
+                from exports import PublicSearch
+                from unscanned import External
+
+                app = FastAPI()
+                SearchParams = Annotated[PublicSearch, Depends()]
+
+                @app.get("/direct")
+                def direct(params=Depends(PublicSearch), empty: Empty = Depends()): pass
+
+                @app.get("/short")
+                def short(params: SearchParams): pass
+
+                @app.get("/keyword", dependencies=[Depends(dependency=PublicSearch)])
+                def keyword(): pass
+
+                @app.get("/external")
+                def external(params: Annotated[External, Depends()]): pass
+
+                @app.get("/external-decorator", dependencies=[Depends(External)])
+                def external_decorator(): pass
+            '''), encoding='utf-8')
+            diagnostics = io.StringIO()
+            with contextlib.redirect_stderr(diagnostics):
+                document = scan_python_document([root])
+        endpoints = {endpoint.path: endpoint for endpoint in document.endpoints}
+        for route in ('/direct', '/short', '/keyword'):
+            with self.subTest(route=route):
+                fields = {field.name: field for field in endpoints[route].parameters}
+                self.assertEqual(set(fields), {'q', 'limit', 'x_trace'})
+                self.assertEqual((fields['q'].location, fields['q'].required), ('query', True))
+                self.assertEqual((fields['limit'].required, fields['limit'].example), (False, 100))
+                self.assertEqual((fields['x_trace'].location, fields['x_trace'].wire_name), ('header', 'X-Trace'))
+        self.assertEqual([(field.name, field.location) for field in endpoints['/external'].parameters],
+                         [('params', 'unresolved')])
+        self.assertEqual(endpoints['/external-decorator'].parameters, [])
+        self.assertIn('unresolved FastAPI dependency', diagnostics.getvalue())
+        self.assertNotIn('params=', render_curl(document, 'https://example.test'))
+
+    def test_fastapi_parameters_use_each_complete_mount_path(self):
+        document = self.python('''
+            from fastapi import APIRouter, FastAPI
+            app = FastAPI()
+            router = APIRouter()
+            @router.get("/items/{item_id}")
+            def item(account_id: int, item_id: int): pass
+            app.include_router(router, prefix="/accounts/{account_id}")
+            app.include_router(router, prefix="/shared")
+        ''')
+        endpoints = {endpoint.path: {field.name: field.location for field in endpoint.parameters}
+                     for endpoint in document.endpoints}
+        self.assertEqual(endpoints['/accounts/{account_id}/items/{item_id}'],
+                         {'account_id': 'path', 'item_id': 'path'})
+        self.assertEqual(endpoints['/shared/items/{item_id}'], {'account_id': 'query', 'item_id': 'path'})
+        base = 'https://example.test'
+        mounted, shared = [entry['request']['url'] for entry in render_postman(document, base)['item']]
+        urls = [mounted, shared['raw']]
+        self.assertEqual(urls, [base + '/accounts/1/items/1', base + '/shared/items/1?account_id=1'])
+        curl = render_curl(document, base)
+        for url in urls:
+            self.assertIn(url, curl)
+        self.assertIn('account_id', render_markdown(document, base))
 
     def test_fastapi_include_dependencies_stay_with_their_mount(self):
         document = self.python('''

@@ -1,11 +1,21 @@
 """List document sections affected by source changes since its recorded revision."""
 
 import argparse
+import errno
 import json
+import os
 from pathlib import Path
 
 from architecture_ir import _project_changes
-from validate_project_doc import REVISION, SOURCE_REF, WEB_REF, _outline
+from validate_project_doc import REVISION, SOURCE_REF, WEB_REF, _outline, source_reference_path
+
+
+def source_identity(path):
+    try:
+        info = path.stat()
+    except OSError as error:
+        return None if error.errno == errno.ELOOP else path
+    return (info.st_dev, info.st_ino)
 
 
 def impact(source, document, changed=()):
@@ -22,32 +32,36 @@ def impact(source, document, changed=()):
         changes.discard(document_relative)
     except ValueError:
         pass
+    by_source = {}
+
+    def identify(reference):
+        try:
+            path = source_reference_path(root, reference)
+        except ValueError:
+            return Path(os.path.realpath(root / reference)), None
+        return path, source_identity(path)
+
+    for name in changes:
+        _, key = identify(name)
+        if key is not None:
+            by_source.setdefault(key, set()).add(name)
     for item in changed:
-        path = Path(item)
-        if path.is_absolute():
-            try:
-                path = path.relative_to(root)
-            except ValueError:
-                pass
-        changes.add(path.as_posix())
+        path, key = identify(item)
+        if key not in by_source:
+            name = (path.relative_to(root) if path.is_relative_to(root) else path).as_posix()
+            changes.add(name)
+            if key is not None:
+                by_source[key] = {name}
     _, sections = _outline(content)
     affected = []
     mapped = set()
     for name, lines in sections:
         references = {reference["path"] for reference in SOURCE_REF.finditer(WEB_REF.sub("", "\n".join(lines)))}
-        normalized = set()
-        for reference in references:
-            path = Path(reference)
-            if path.is_absolute():
-                try:
-                    path = path.relative_to(root)
-                except ValueError:
-                    continue
-            normalized.add(path.as_posix())
-        matched = changes & normalized
-        if matched:
+        identities = {identify(reference)[1] for reference in references}
+        matches = by_source.keys() & identities
+        if matches:
             affected.append(name)
-            mapped.update(matched)
+            mapped.update(path for key in matches for path in by_source[key])
     unmapped = sorted(changes - mapped)
     return {"sourceRevision": revision[1], "changedFiles": sorted(changes),
             "affectedSections": affected, "unmappedChangedFiles": unmapped,

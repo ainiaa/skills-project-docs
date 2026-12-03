@@ -79,6 +79,7 @@ class Endpoint:
     interface_notes: str = ""
     response_codes: List[ResponseCode] = dataclass_field(default_factory=list)
     enum_bindings: List[EnumBinding] = dataclass_field(default_factory=list)
+    query_schema_ids: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -94,6 +95,7 @@ class Schema:
     ignored_properties: List[str] = dataclass_field(default_factory=list)
     allow_getters: bool = False
     allow_setters: bool = False
+    source_files: Tuple[str, ...] = ()
 
 
 @dataclass
@@ -103,6 +105,7 @@ class ApiDocument:
     framework: str
     endpoints: List[Endpoint]
     schemas: Dict[str, Schema]
+    scoped_schemas: Dict[str, Dict[str, Schema]] = dataclass_field(default_factory=dict)
 
     @classmethod
     def from_legacy(cls, language: str, framework: str, endpoints: List[Endpoint], classes: Dict[str, List[Field]]):
@@ -122,8 +125,13 @@ class ApiDocument:
                        or (direction == "response" and schema.allow_getters) else schema.ignored_properties)
                        for schema_id, schema in self.schemas.items()})
 
+    def schema_scope(self, endpoint: Endpoint):
+        schemas = self.scoped_schemas.get(endpoint.source)
+        return self if schemas is None else replace(self, schemas=schemas, scoped_schemas={})
+
     def for_endpoint(self, endpoint: Endpoint):
-        schemas = dict(self.schemas)
+        scope = self.schema_scope(endpoint)
+        schemas = dict(scope.schemas)
         parameters = list(endpoint.parameters)
         request_body = endpoint.request_body
         by_parameter = {}
@@ -133,7 +141,7 @@ class ApiDocument:
             original = next((field for field in parameters if field.name == parameter_name), None)
             if original is None and request_body and request_body.name == parameter_name:
                 original = request_body
-            schema = self.schemas.get(original.schema_id) if original else None
+            schema = schemas.get(original.schema_id) if original else None
             if not schema:
                 continue
             clone_id = schema.id + "#" + endpoint.source + "#" + parameter_name
@@ -148,7 +156,7 @@ class ApiDocument:
             if request_body and request_body.name == parameter_name:
                 request_body = replace(request_body, schema_id=clone_id, type_ref=None)
         specialized = replace(endpoint, parameters=parameters, request_body=request_body)
-        return replace(self, endpoints=[specialized], schemas=schemas)
+        return replace(scope, endpoints=[specialized], schemas=schemas)
 
     def normalized(self):
         def normalize_field(value: Field) -> Field:

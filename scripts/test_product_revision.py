@@ -1,4 +1,4 @@
-"""Requirement revisions invalidate only declared dependent evidence. 作者：Jeff.Liu"""
+"""Requirement revisions invalidate only declared dependent evidence. Jeff.Liu"""
 import copy
 import json
 import os
@@ -48,6 +48,504 @@ class ProductRevisionTests(unittest.TestCase):
         from product_revision import plan_revision
         return plan_revision(self.before,after or self.changed(),record_path=self.record_path if record else None,
                              bindings=self.bindings if record else None)
+
+    def role_snapshot(self, version, code='REQ-ROLE', details='单据显示当前状态。', shared='共用范围。', flow=None):
+        import hashlib
+
+        folder = self.root / version
+        folder.mkdir()
+        identity = f'> 需求编码：{code}\n> 产品版本：{version}\n> 状态：已确认\n'
+        baseline = '# 需求\n' + identity + '> 交付角色：engineering\n> 功能追踪角色：engineering\n'
+        role = '# 产研稿\n' + identity + '> 角色：engineering\n> 功能需求：FR-001 FR-002\n\n'
+        role += '## 范围\n' + shared + '\n\n[基线](prd.md)\n\n## 核心功能与核心流程\n'
+        for number, rule, detail in (('001', '仅本人可查。', details), ('002', '允许编辑自己的名称。', '不改变归属。')):
+            diagram = 'flow.svg' if number == '002' and flow else '无'
+            baseline += (f'\n### FR-{number} 需求\n状态：已确认\n依据：SRC-001\n原型：否\n'
+                         f'适用角色：engineering\n规则 FR-{number}：{rule}\n配图：{diagram}\n'
+                         f'确认记录：产品负责人确认 {version}。\n\n#### AC-{number} 验收\n'
+                         '验收条件：发起操作。\n预期结果：按已确认规则处理。\n既有实现结果：不适用\n')
+            role += f'\n### FR-{number} 需求\n\n规则 FR-{number}：{rule}\n\n{detail}\n'
+            if diagram != '无':
+                (folder / diagram).write_text(f'<svg xmlns="http://www.w3.org/2000/svg"><text>{flow}</text></svg>')
+                role += f'\n![名称编辑流程]({diagram})\n'
+        baseline += '\n### SRC-001 已确认规则\n合成数据。\n'
+        def artifact(name, text):
+            path = folder / name
+            path.write_text(text)
+            return {'path': name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        manifest = folder / 'bundle.json'
+        manifest.write_text(json.dumps({'schemaVersion': 1, 'requirementCode': code, 'version': version,
+            'artifacts': {'prd': artifact('prd.md', baseline), 'rolePrds': [artifact('engineering.md', role)]}}))
+        return freeze_inputs(bundle=manifest)
+
+    def _update_bundle(self, snapshot, change):
+        from product_bundle import digest
+
+        path = Path(snapshot['bundle']['path'])
+        manifest = json.loads(path.read_text())
+        def item(name):
+            return {'path': name, 'sha256': digest(path.parent / name)}
+        change(path.parent, manifest, item)
+        path.write_text(json.dumps(manifest))
+        return path
+
+    def test_role_bundle_preserves_proven_historical_confirmation(self):
+        from product_bundle import check_details
+        from product_inputs import validate_snapshot
+
+        original = self.role_snapshot('r1')
+        current = self.role_snapshot('r2')
+        def inherit(root, manifest, item):
+            (root / 'previous.md').write_bytes(Path(original['prd']).read_bytes())
+            prd = root / 'prd.md'
+            prd.write_text(prd.read_text().replace('确认 r2。', '确认 r1。'))
+            manifest['artifacts'].update(prd=item('prd.md'), baselines=[item('previous.md')])
+        path = self._update_bundle(current, inherit)
+        self.assertEqual(check_details(path)['rolePrdCheck']['problems'], [])
+        frozen = freeze_inputs(bundle=path)
+        baseline = path.parent / 'previous.md'
+        baseline.write_text('Unrelated current worktree content')
+        self.assertEqual(validate_snapshot(frozen), frozen)
+        with self.assertRaisesRegex(ValueError, '交付物已变化'):
+            freeze_inputs(bundle=path)
+
+    def test_role_bundle_reuses_history_when_project_check_block_is_unchanged(self):
+        from product_bundle import check_details
+        from product_inputs import validate_snapshot
+
+        before = self.role_snapshot('r1')
+        after = self.role_snapshot('r2')
+        block = '\n```project-checks\n{"items":[],"changes":[]}\n```\n'
+        def attach(root, manifest, item):
+            history = root / 'previous.md'
+            history.write_text(Path(before['prd']).read_text() + block)
+            prd = root / 'prd.md'
+            prd.write_text(prd.read_text().replace('确认 r2。', '确认 r1。') + block)
+            manifest['artifacts'].update(prd=item('prd.md'), baselines=[item(history.name)])
+        path = self._update_bundle(after, attach)
+        self.assertEqual(check_details(path)['rolePrdCheck']['problems'], [])
+        frozen = freeze_inputs(bundle=path)
+        self.assertEqual(validate_snapshot(frozen), frozen)
+        def changed(root, manifest, item):
+            prd = root / 'prd.md'
+            prd.write_text(prd.read_text().replace('仅本人可查。', '所有人可查。'))
+            manifest['artifacts']['prd'] = item('prd.md')
+        self._update_bundle(after, changed)
+        with self.assertRaisesRegex(ValueError, '重新确认'):
+            freeze_inputs(bundle=path)
+
+    def test_shared_diagram_only_invalidates_the_owner_of_a_changed_scenario(self):
+        from product_revision import _plan, plan_revision, validate_revision
+
+        def snapshot(version, scenarios, reverse_exports=False):
+            result = self.role_snapshot(version, flow='shared export')
+            def attach(root, manifest, item):
+                (root / 'flow.mmd').write_text('flowchart LR\nA --> B\n')
+                (root / 'copy.svg').write_bytes((root / 'flow.svg').read_bytes())
+                exports = [item('flow.svg'), item('copy.svg')]
+                manifest['diagrams'] = [{'version': version, 'requirements': ['FR-001', 'FR-002'],
+                                         'scenarios': scenarios, 'source': item('flow.mmd'),
+                                         'exports': list(reversed(exports)) if reverse_exports else exports}]
+            return freeze_inputs(bundle=self._update_bundle(result, attach))
+        before = snapshot('r1', ['AC-002'])
+        after = snapshot('r2', ['AC-001', 'AC-002'])
+        changed = plan_revision(before, after)
+        self.assertEqual(changed['affected_requirements'], ['FR-001'])
+        self.assertEqual(changed['affected_acceptance'], ['AC-001'])
+        reordered = snapshot('r3', ['AC-002', 'AC-001'], reverse_exports=True)
+        self.assertEqual(plan_revision(after, reordered)['affected_requirements'], [])
+        old_report = _plan(before, after, None, None, None, changed['prepared_at'], projection='legacy_diagram_scenarios')
+        self.assertEqual(old_report['affected_requirements'], ['FR-001', 'FR-002'])
+        self.assertEqual(validate_revision(old_report), old_report)
+
+    def test_revision_reports_only_diagram_items_of_changed_requirements_or_acceptance(self):
+        from product_revision import _plan, apply_impact, plan_revision, validate_revision
+
+        def snapshot(version, *, reassign=False, **kwargs):
+            result = self.role_snapshot(version, flow="余额核销", **kwargs)
+            def attach(root, manifest, item):
+                (root / "flow.drawio").write_text('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                    '<mxCell id="check" vertex="1" value="校验" parent="1"/>'
+                    '<mxCell id="apply" vertex="1" value="提交" parent="1"/>'
+                    '<mxCell id="retry" edge="1" source="check" target="apply" parent="1"/></root></mxGraphModel>')
+                if version == 'r3':
+                    prd = root / 'prd.md'
+                    old = '预期结果：按已确认规则处理。'
+                    main, tail = prd.read_text().rsplit(old, 1)
+                    prd.write_text(main + '预期结果：余额不足时进入复核。' + tail)
+                    manifest['artifacts']['prd'] = item('prd.md')
+                manifest["diagrams"] = [{"version": version, "requirements": ["FR-001", "FR-002"],
+                    "scenarios": ["AC-001", "AC-002"], "source": item("flow.drawio"), "exports": [item("flow.svg")],
+                    "trace": [
+                        {"artifactRef": "cell:check", "requirement": "FR-001", "document": "engineering.md",
+                         "section": "FR-001 需求", "quote": "仅本人可查。"},
+                        {"artifactRef": "cell:apply", "requirement": "FR-002", "document": "engineering.md",
+                         "section": "FR-002 需求", "quote": "允许编辑自己的名称。"},
+                        {"artifactRef": "cell:retry", "requirement": "FR-002", "scenario": "AC-002",
+                         "document": "prd.md", "section": "AC-002 验收",
+                         "quote": "余额不足时进入复核。" if version == "r3" else "按已确认规则处理。"}]}]
+                if reassign:
+                    moved = manifest["diagrams"][0]["trace"][1]
+                    moved.update(requirement="FR-001", section="FR-001 需求", quote="仅本人可查。")
+            return freeze_inputs(bundle=self._update_bundle(result, attach))
+
+        original = snapshot("r1")
+        updated = snapshot("r2", details="单据显示当前状态和更新时间。")
+        report = plan_revision(original, updated)
+        self.assertEqual([item["artifactRef"] for item in report["affected_diagram_items"]], ["cell:check"])
+        self.assertEqual(validate_revision(report), report)
+        report = plan_revision(updated, snapshot("r3", details="单据显示当前状态和更新时间。"))
+        retry = next(item for item in report["affected_diagram_items"] if item["artifactRef"] == "cell:retry")
+        self.assertIn("scenario_changed", retry["reasons"])
+        record = json.loads(self.record_path.read_text())
+        self.record_path.write_text(json.dumps({**record, "subject_ref": "REQ-ROLE"}))
+        moved = snapshot("r4", reassign=True)
+        report = plan_revision(original, moved, record_path=self.record_path, bindings=self.bindings)
+        self.assertEqual(report["affected_requirements"], ["FR-001", "FR-002"])
+        self.assertEqual(set(report["affected_artifacts"]), {"requirement", "other", "test"})
+        self.assertIsNotNone(report["record_update"])
+        old = _plan(original, moved, str(self.record_path), record | {"subject_ref": "REQ-ROLE"}, self.bindings,
+                    report["prepared_at"], projection="legacy_diagram_trace")
+        self.assertEqual(old["affected_artifacts"], [])
+        self.assertEqual(validate_revision(old), old)
+        with self.assertRaisesRegex(ValueError, "prepare a new report"):
+            apply_impact(old)
+        self.assertEqual(apply_impact(report)["status"], "applied")
+        current = json.loads(self.record_path.read_text())
+        statuses = {item["id"]: item["status"] for item in current["artifacts"]}
+        self.assertTrue(all(statuses[ident] == "pending_confirmation" for ident in report["affected_artifacts"]))
+
+    def test_shared_drawio_trace_scopes_semantics_and_reports_layout_review(self):
+        from product_revision import _plan, plan_revision, validate_revision
+
+        def snapshot(version, *, label="Inspect", lane="Reviewer", x=20, style="rounded=1;fillColor=#eeeeee;"):
+            base = self.role_snapshot(version, flow=f"preview at {x}")
+            def attach(root, manifest, item):
+                (root / "flow.drawio").write_text(
+                    '<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                    f'<mxCell id="lane" style="swimlane" vertex="1" parent="1" value="{lane}"/>'
+                    f'<mxCell id="inspect" vertex="1" parent="lane" value="{label}" style="{style}">'
+                    f'<mxGeometry as="geometry" x="{x}" y="20" width="120" height="60"/></mxCell>'
+                    '<mxCell id="apply" vertex="1" parent="lane" value="Apply"/></root></mxGraphModel>')
+                manifest["diagrams"] = [{"version": version, "requirements": ["FR-001", "FR-002"],
+                    "scenarios": ["AC-001", "AC-002"], "source": item("flow.drawio"), "exports": [item("flow.svg")],
+                    "trace": [
+                        {"artifactRef": "cell:inspect", "requirement": "FR-001", "document": "engineering.md",
+                         "section": "FR-001 需求", "quote": "仅本人可查。"},
+                        {"artifactRef": "cell:apply", "requirement": "FR-002", "document": "engineering.md",
+                         "section": "FR-002 需求", "quote": "允许编辑自己的名称。"}]}]
+            return freeze_inputs(bundle=self._update_bundle(base, attach))
+
+        original = snapshot("s1")
+        renamed = snapshot("s2", label="Inspect request")
+        report = plan_revision(original, renamed)
+        self.assertEqual(report["affected_requirements"], ["FR-001"])
+        self.assertEqual([item["artifactRef"] for item in report["affected_diagram_items"]], ["cell:inspect"])
+        self.assertEqual(validate_revision(report), report)
+        legacy = _plan(original, renamed, None, None, None, report["prepared_at"], projection="legacy_whole_diagram")
+        self.assertEqual(legacy["affected_requirements"], ["FR-001", "FR-002"])
+        self.assertEqual(validate_revision(legacy), legacy)
+        layout = plan_revision(original, snapshot("s3", x=40))
+        self.assertEqual(layout["affected_requirements"], [])
+        self.assertEqual(layout["affected_diagram_items"], [])
+        self.assertEqual(layout["diagram_visual_review"], ["flow.drawio"])
+        shared = plan_revision(original, snapshot("s4", lane="Manager"))
+        self.assertEqual(shared["affected_requirements"], ["FR-001", "FR-002"])
+        reordered = snapshot("s5", style="fillColor=#eeeeee;rounded=1;")
+        visual = plan_revision(original, reordered)
+        self.assertEqual(visual["affected_requirements"], [])
+        self.assertEqual(visual["diagram_visual_review"], ["flow.drawio"])
+        prior = _plan(original, reordered, None, None, None, visual["prepared_at"], projection="legacy_scoped_diagram")
+        self.assertEqual(prior["affected_requirements"], ["FR-001"])
+        self.assertEqual(validate_revision(prior), prior)
+        repeated = snapshot("s6", style="rounded=1;rounded=0;fillColor=#eeeeee;")
+        swapped = snapshot("s7", style="rounded=0;rounded=1;fillColor=#eeeeee;")
+        self.assertEqual(plan_revision(repeated, swapped)["affected_requirements"], ["FR-001"])
+
+    def test_render_receipt_remains_frozen_and_available_to_offline_validation(self):
+        from diagram_render_receipt import render_receipt
+        from product_inputs import require_current_inputs, validate_snapshot
+
+        base = self.role_snapshot("binding", flow="preview")
+        def attach(root, manifest, item):
+            source = root / "diagram.drawio"
+            source.write_text('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                              '<mxCell id="a" vertex="1" parent="1"/></root></mxGraphModel>')
+            receipt = root / "diagram.drawio.render.json"
+            receipt.write_text(render_receipt("drawio", source, [(root / "flow.svg", ["0"])]))
+            manifest["diagrams"] = [{"version": "binding", "requirements": ["FR-002"], "scenarios": ["AC-002"],
+                                     "source": item(source.name), "exports": [item("flow.svg")],
+                                     "renderReceipt": item(receipt.name)}]
+        path = self._update_bundle(base, attach)
+        saved = freeze_inputs(bundle=path)
+        receipt_path = path.parent / "diagram.drawio.render.json"
+        self.assertIn(str(receipt_path), saved["documents"])
+        receipt_path.write_text("{}")
+        validate_snapshot(saved)
+        with self.assertRaisesRegex(ValueError, "frozen input changed"):
+            require_current_inputs(saved)
+
+    def test_plantuml_include_is_frozen_and_rechecked_when_reusing_inputs(self):
+        from diagram_render_receipt import render_receipt
+        from product_inputs import require_current_inputs, validate_snapshot
+
+        base = self.role_snapshot("includes", flow="preview")
+
+        def attach(root, manifest, item):
+            source = root / "diagram.puml"
+            source.write_text("@startuml\n!include parts/branch.puml\n@enduml\n")
+            include = root / "parts/branch.puml"
+            include.parent.mkdir()
+            include.write_text("Requester -> Approver: Refund\n")
+            receipt = root / "diagram.plantuml.render.json"
+            receipt.write_text(render_receipt("plantuml", source, [(root / "flow.svg", ["1"])],
+                                              dependencies=[include]))
+            manifest["diagrams"] = [{"version": "includes", "requirements": ["FR-002"], "scenarios": ["AC-002"],
+                                     "source": item(source.name), "exports": [item("flow.svg")],
+                                     "renderReceipt": item(receipt.name)}]
+
+        path = self._update_bundle(base, attach)
+        saved = freeze_inputs(bundle=path)
+        include = path.parent / "parts/branch.puml"
+        self.assertIn(str(include), [item["path"] for item in saved["files"]])
+        include.write_text("Requester -> Approver: Cancel\n")
+        self.assertEqual(validate_snapshot(saved), saved)
+        with self.assertRaisesRegex(ValueError, "frozen input changed"):
+            require_current_inputs(saved)
+        with self.assertRaisesRegex(ValueError, "parts/branch.puml"):
+            freeze_inputs(bundle=path)
+
+    def test_role_revision_includes_bundle_diagram_source_and_ownership(self):
+        from product_revision import plan_revision
+
+        def snapshot(version, source, requirements):
+            result = self.role_snapshot(version, flow='same export')
+            def attach(root, manifest, item):
+                (root / 'flow.mmd').write_text(source)
+                manifest['diagrams'] = [{'version': version, 'requirements': requirements, 'scenarios': ['AC-002'],
+                                         'source': item('flow.mmd'), 'exports': [item('flow.svg')]}]
+            return freeze_inputs(bundle=self._update_bundle(result, attach))
+        old = snapshot('r1', 'flowchart LR\nA --> B\n', ['FR-002'])
+        same = snapshot('r2', 'flowchart LR\nA --> B\n', ['FR-002'])
+        changed = snapshot('r3', 'flowchart LR\nA --> C\n', ['FR-002'])
+        self.assertEqual(plan_revision(old, same)['affected_requirements'], [])
+        report = plan_revision(same, changed)
+        self.assertEqual(report['affected_requirements'], ['FR-002'])
+        self.assertEqual(report['affected_acceptance'], ['AC-002'])
+        assigned = snapshot('r4', 'flowchart LR\nA --> C\n', ['FR-001', 'FR-002'])
+        self.assertEqual(plan_revision(changed, assigned)['affected_requirements'], ['FR-001'])
+
+    def test_role_revision_version_only_and_scoped_prose_changes(self):
+        from product_revision import plan_revision
+
+        before = self.role_snapshot('r1')
+        version_only = self.role_snapshot('r2')
+        state = json.loads(self.record_path.read_text())
+        self.record_path.write_text(json.dumps({**state, 'subject_ref': 'REQ-ROLE'}))
+        report = plan_revision(before, version_only, record_path=self.record_path, bindings=self.bindings)
+        self.assertTrue(report['version_changed'])
+        self.assertEqual(report['affected_requirements'], [])
+        self.assertEqual(report['affected_acceptance'], [])
+        self.assertIsNone(report['record_update'])
+        scoped = self.role_snapshot('r3', details='单据显示当前状态及更新时间。')
+        report = plan_revision(version_only, scoped)
+        self.assertEqual(report['affected_requirements'], ['FR-001'])
+        self.assertEqual(report['affected_acceptance'], ['AC-001'])
+        shared = self.role_snapshot('r4', shared='共用范围调整。')
+        report = plan_revision(version_only, shared)
+        self.assertEqual(report['affected_requirements'], ['FR-001', 'FR-002'])
+        with_flow = self.role_snapshot('r5', flow='先打开详情')
+        changed_flow = self.role_snapshot('r6', flow='先选择单据再打开详情')
+        self.assertEqual(plan_revision(with_flow, changed_flow)['affected_requirements'], ['FR-002'])
+
+    def handoff_snapshot(self, version, changed_document=None, *, flow=None, formatted=False):
+        import hashlib
+
+        base = self.role_snapshot(version, flow=flow)
+        bundle = Path(base['bundle']['path'])
+        manifest = json.loads(bundle.read_text())
+        if formatted:
+            for artifact in manifest['artifacts']['rolePrds']:
+                role = bundle.parent / artifact['path']
+                role.write_text(role.read_text().replace('> 产品版本：', '> **产品版本**：'))
+                artifact['sha256'] = hashlib.sha256(role.read_bytes()).hexdigest()
+        handoff = manifest['artifacts']['handoff'] = {}
+        for kind in ('design', 'acceptance'):
+            path = bundle.parent / f'{kind}.md'
+            text = (f'# 交接\n> 需求编码：REQ-ROLE\n> 产品版本：{version}\n> 状态：已确认\n\n'
+                    '[基线](prd.md)\n')
+            for number in ('001', '002'):
+                acceptance = f'**AC-{number}**' if formatted else f'AC-{number}'
+                text += (f'\n### {acceptance} 验收\n所属需求：FR-{number}\n'
+                         '验收条件：发起操作。\n预期结果：按已确认规则处理。\n')
+                if kind == 'acceptance':
+                    text += '既有实现结果：不适用\n'
+                if kind == changed_document and number == '001':
+                    text += '失败恢复后保留尚未提交的输入。\n'
+            path.write_text(text)
+            handoff[kind] = {'path': path.name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        bundle.write_text(json.dumps(manifest))
+        return freeze_inputs(bundle=bundle)
+
+    def test_role_revision_tracks_engineering_plan_and_acceptance_by_ac(self):
+        from product_revision import apply_impact, plan_revision
+
+        before = self.handoff_snapshot('r1')
+        self.assertEqual(plan_revision(before, self.handoff_snapshot('r2'))['affected_requirements'], [])
+        data = json.loads(self.record_path.read_text())
+        self.record_path.write_text(json.dumps({**data, 'subject_ref': 'REQ-ROLE'}))
+        for version, changed in (('r3', 'design'), ('r4', 'acceptance')):
+            with self.subTest(changed=changed):
+                report = plan_revision(before, self.handoff_snapshot(version, changed), record_path=self.record_path,
+                                       bindings=self.bindings)
+                self.assertEqual(report['affected_requirements'], ['FR-001'])
+                self.assertEqual(report['affected_acceptance'], ['AC-001'])
+                self.assertEqual(report['affected_artifacts'], ['requirement', 'test'])
+                self.assertEqual(report['record_update']['candidate']['artifacts'][-1], data['artifacts'][-1])
+        self.assertEqual(apply_impact(report)['status'], 'applied')
+
+    def test_markdown_formatting_keeps_handoff_impact_precise(self):
+        from product_revision import plan_revision
+
+        before = self.handoff_snapshot('r1', formatted=True)
+        newer = self.handoff_snapshot('r2', formatted=True)
+        self.assertEqual(plan_revision(before, newer)['affected_requirements'], [])
+        changed = self.handoff_snapshot('r3', 'design', formatted=True)
+        report = plan_revision(newer, changed)
+        self.assertEqual(report['affected_requirements'], ['FR-001'])
+        self.assertEqual(report['affected_acceptance'], ['AC-001'])
+
+    def test_separate_historical_role_quote_before_first_section_affects_its_requirements(self):
+        import hashlib
+        from product_revision import plan_revision
+
+        snapshots = []
+        for version, rule in (('r1', '允许恢复旧单'), ('r2', '旧单已关闭，禁止恢复')):
+            base = self.role_snapshot(version)
+            manifest = Path(base['bundle']['path'])
+            document = json.loads(manifest.read_text())
+            artifact = document['artifacts']['rolePrds'][0]
+            role = manifest.parent / artifact['path']
+            role.write_text(role.read_text().replace('## 范围',
+                f'> 需求编码：OLD-007\n> 状态：{rule}\n\n## 范围'))
+            artifact['sha256'] = hashlib.sha256(role.read_bytes()).hexdigest()
+            manifest.write_text(json.dumps(document))
+            snapshots.append(freeze_inputs(bundle=manifest))
+        impact = plan_revision(*snapshots)
+        self.assertEqual(impact['affected_requirements'], ['FR-001', 'FR-002'])
+        self.assertEqual(impact['affected_acceptance'], ['AC-001', 'AC-002'])
+
+    def test_applied_legacy_report_only_supplements_new_impact_and_replays(self):
+        from product_revision import apply_impact, plan_revision
+
+        before = self.handoff_snapshot('r1', flow='旧流程')
+        after = self.handoff_snapshot('r2', 'design', flow='新流程')
+        initial = {**json.loads(self.record_path.read_text()), 'subject_ref': 'REQ-ROLE'}
+        self.record_path.write_text(json.dumps(initial))
+        with patch('product_revision.revision_requirement_fingerprints', lambda snapshot: snapshot['requirements']):
+            report = plan_revision(before, after, record_path=self.record_path, bindings=self.bindings)
+        self.assertEqual(report['affected_artifacts'], ['other'])
+        with self.assertRaisesRegex(ValueError, 'prepare a new report'):
+            apply_impact(report)
+        self.assertEqual(json.loads(self.record_path.read_text()), initial)
+        prior = report['record_update']['candidate']
+        update_record(self.record_path, prior, initial['revision'])
+        saved = self.root / 'legacy-report.json'
+        saved.write_text(json.dumps(report))
+        command = [sys.executable, '-B', str(Path(__file__).with_name('product_revision.py')), '--report', str(saved)]
+        previous = self.record_path.read_bytes()
+        review = subprocess.run(command, capture_output=True, text=True, check=True)
+        preview = json.loads(review.stdout)
+        self.assertEqual(preview['affected_artifacts'], ['requirement', 'test'])
+        self.assertNotEqual(preview['fingerprint'], report['fingerprint'])
+        wrong = subprocess.run(command + ['--apply', '--expected-impact', report['fingerprint']],
+                               capture_output=True, text=True)
+        self.assertNotEqual(wrong.returncode, 0)
+        with self.assertRaisesRegex(ValueError, 'supplement.*fingerprint'):
+            apply_impact(report)
+        self.assertEqual(self.record_path.read_bytes(), previous)
+
+        result = subprocess.run(command + ['--apply', '--expected-impact', preview['fingerprint']],
+                                capture_output=True, text=True, check=True)
+        current = json.loads(result.stdout)
+        self.assertEqual(current['status'], 'applied')
+        completed = json.loads(self.record_path.read_text())
+        self.assertEqual(completed['revision'], prior['revision'] + 1)
+        previous_nodes = {node['id']: node for node in prior['artifacts']}
+        for node in completed['artifacts']:
+            old = previous_nodes[node['id']]
+            if node['id'] in {'requirement', 'test'}:
+                self.assertEqual(node['version'], old['version'] + 1)
+                self.assertEqual(node['status'], 'pending_confirmation')
+            else:
+                self.assertEqual(node, old)
+        self.assertEqual(apply_impact(report)['status'], 'resumed')
+        latest = {**completed, 'revision': completed['revision'] + 1, 'owner': 'new-owner'}
+        update_record(self.record_path, latest, completed['revision'])
+        self.assertEqual(apply_impact(report)['status'], 'resumed')
+        self.assertEqual(json.loads(self.record_path.read_text()), latest)
+
+    def test_revision_rejects_different_requirement_code_before_touching_lifecycle(self):
+        from product_revision import apply_impact, plan_revision
+
+        before = self.role_snapshot('r1')
+        unrelated = self.role_snapshot('r2', code='REQ-OTHER')
+        prior = self.record_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, '需求编码'):
+            plan_revision(before, unrelated, record_path=self.record_path, bindings=self.bindings)
+        with self.assertRaisesRegex(ValueError, '需求编码'):
+            apply_impact({'before': before, 'after': unrelated, 'record_path': str(self.record_path),
+                          'record_before': json.loads(prior), 'bindings': self.bindings,
+                          'prepared_at': '2026-11-30T12:00:00+08:00'})
+        self.assertEqual(self.record_path.read_bytes(), prior)
+
+    def test_revision_binds_lifecycle_record_to_the_requirement_code(self):
+        from product_revision import apply_impact, plan_revision
+
+        before = self.role_snapshot('r1', code='REQ-ONE')
+        after = self.role_snapshot('r2', code='REQ-ONE', details='单据显示当前状态和更新时间。')
+        mismatched = {**json.loads(self.record_path.read_text()), 'subject_ref': 'REQ-OTHER'}
+        self.record_path.write_text(json.dumps(mismatched))
+        prior = self.record_path.read_bytes()
+        with self.assertRaisesRegex(ValueError, 'Lifecycle.*需求编码'):
+            plan_revision(before, after, record_path=self.record_path, bindings=self.bindings)
+        with self.assertRaisesRegex(ValueError, 'Lifecycle.*需求编码'):
+            apply_impact({'before': before, 'after': after, 'record_path': str(self.record_path),
+                          'record_before': mismatched, 'bindings': self.bindings, 'prepared_at': '2026-11-30T12:00:00+08:00'})
+        self.assertEqual(self.record_path.read_bytes(), prior)
+        self.record_path.write_text(json.dumps({**mismatched, 'subject_ref': 'REQ-ONE'}))
+        report = plan_revision(before, after, record_path=self.record_path, bindings=self.bindings)
+        self.assertEqual(apply_impact(report)['status'], 'applied')
+
+    def test_bundle_manifest_is_strict_at_online_and_offline_entries(self):
+        import hashlib
+        from product_bundle import check_details
+        from product_inputs import digest, validate_snapshot
+
+        snapshot = self.role_snapshot('r1', code='REQ-ONE')
+        manifest = Path(snapshot['bundle']['path'])
+        clean = manifest.read_text()
+        for old, replacement, problem in (
+                ('"requirementCode": "REQ-ONE"', '"requirementCode":"REQ-OTHER", "requirementCode":"REQ-ONE"', '重复'),
+                ('"artifacts":', '"artifacts": {}, "artifacts":', '重复'),
+                ('"sha256":', '"sha256": "ab", "sha256":', '重复'),
+                ('"schemaVersion": 1', '"schemaVersion": true', '版本'),
+                ('"schemaVersion": 1', '"schemaVersion": NaN', 'JSON')):
+            with self.subTest(replacement=replacement):
+                changed = clean.replace(old, replacement, 1)
+                self.assertNotEqual(clean, changed)
+                manifest.write_text(changed)
+                with self.assertRaisesRegex(ValueError, problem):
+                    check_details(manifest)
+                with self.assertRaisesRegex(ValueError, problem):
+                    freeze_inputs(bundle=manifest)
+                offline = copy.deepcopy(snapshot)
+                offline['bundle']['text'] = changed
+                item = next(value for value in offline['files'] if value['path'] == str(manifest))
+                item['sha256'] = hashlib.sha256(changed.encode()).hexdigest()
+                offline['fingerprint'] = digest({key: value for key, value in offline.items() if key != 'fingerprint'})
+                with self.assertRaisesRegex(ValueError, problem):
+                    validate_snapshot(offline)
 
     def test_changed_source_bytes_with_same_rule_do_not_require_a_scope_decision(self):
         from test_product_inputs import ProductInputsTests

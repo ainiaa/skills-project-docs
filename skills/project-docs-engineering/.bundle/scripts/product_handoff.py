@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 
-from product_inputs import freeze_inputs, input_references, require_current_inputs
+from lifecycle_record import _same_json
+from product_inputs import (freeze_inputs, input_references, require_current_inputs, same_frozen_inputs,
+                            snapshot_requirement_code)
 from product_revision import apply_impact, validate_revision
 
 
@@ -132,15 +134,28 @@ def _business_target(handoff):
             or handoff.get('revision', {}).get('business_target') or handoff['target'])
 
 
-def prepare(prd, converge_root, project, target, state_root, *, tracking=None, attachments=None):
-    prd, converge_root, project, state_root = (
-        Path(path).expanduser().resolve() for path in (prd, converge_root, project, state_root))
+def _valid_target(value, requirement_code):
+    if not isinstance(value, str):
+        return False
+    # Legacy PRDs can already carry non-ASCII ticket codes.
+    return bool(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', value)
+                or (value == requirement_code and re.fullmatch(r'[^\W_][\w.-]{0,127}', value)))
+
+
+def prepare(prd, converge_root, project, target, state_root, *, tracking=None, attachments=None, bundle=None,
+            business_target=None):
+    converge_root, project, state_root = (
+        Path(path).expanduser().resolve() for path in (converge_root, project, state_root))
     if not project.is_dir():
         raise ValueError('project directory is unavailable')
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', target):
+    snapshot = freeze_inputs(prd, tracking=tracking, attachments=attachments, bundle=bundle)
+    requirement_code = snapshot_requirement_code(snapshot)
+    if requirement_code and requirement_code != (business_target or target):
+        raise ValueError('Converge 业务目标须沿用 PRD 的需求编码')
+    if not _valid_target(target, requirement_code):
         raise ValueError('invalid target identity')
-    snapshot = freeze_inputs(prd, tracking=tracking, attachments=attachments)
-    prd_sha = next(item['sha256'] for item in snapshot['files'] if item['path'] == str(prd))
+    prd = snapshot['prd']
+    prd_sha = next(item['sha256'] for item in snapshot['files'] if item['path'] == prd)
     baseline = subprocess.run(['git', '-C', str(project), 'rev-parse', '--verify', 'HEAD^{commit}'],
                               capture_output=True, text=True, timeout=10)
     top = subprocess.run(['git', '-C', str(project), 'rev-parse', '--show-toplevel'],
@@ -195,7 +210,8 @@ def prepare_revision(previous, current, impact):
         raise ValueError('revision requires the previous adopted handoff')
     if any(previous.get(key) != current.get(key) for key in ('project', 'baseline', 'target', 'state_root', 'converge_root')):
         raise ValueError('revision must preserve project, baseline, target and selected provider location')
-    if impact['before'] != previous.get('input_snapshot') or impact['after'] != current.get('input_snapshot'):
+    if (not same_frozen_inputs(impact['before'], previous.get('input_snapshot'))
+            or not same_frozen_inputs(impact['after'], current.get('input_snapshot'))):
         raise ValueError('impact report must bind both exact handoff input snapshots')
     if not impact['version_changed']:
         raise ValueError('explicit revision requires a new confirmed product version')
@@ -228,7 +244,7 @@ def _validate_iteration(current, iteration):
     impact = validate_revision(iteration['impact'])
     if not impact.get('scope_ready', True):
         raise ValueError('project scope has unresolved changes')
-    if (impact['after'] != current['input_snapshot'] or not impact['version_changed']
+    if (not same_frozen_inputs(impact['after'], current['input_snapshot']) or not impact['version_changed']
             or impact['before']['product_version'] != previous['product_version']
             or current['product_version'] == previous['product_version'] or current['target'] == previous['target']):
         raise ValueError('iteration requires a new product version and a new execution target')
@@ -236,8 +252,7 @@ def _validate_iteration(current, iteration):
     if (not path.is_absolute() or path.resolve() != path or not path.is_relative_to(Path(current['state_root']))
             or path.exists() or path.is_symlink()):
         raise ValueError('predecessor must be completed in the selected state root')
-    if not isinstance(iteration['business_target'], str) or not re.fullmatch(
-            r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', iteration['business_target']):
+    if not _valid_target(iteration['business_target'], snapshot_requirement_code(impact['after'])):
         raise ValueError('invalid business target')
     archived = _read_completion(current['converge_root'], path)
     completed = archived['completion']
@@ -256,7 +271,7 @@ def prepare_iteration(previous, current, impact):
         raise ValueError('iteration requires the previous adopted handoff')
     if any(previous.get(key) != current.get(key) for key in ('project', 'state_root', 'converge_root')):
         raise ValueError('iteration must preserve project and selected provider/state locations')
-    if impact['before'] != previous.get('input_snapshot'):
+    if not same_frozen_inputs(impact['before'], previous.get('input_snapshot')):
         raise ValueError('iteration impact must bind the previous handoff inputs')
     _require_capability(current['converge_root'], 'iterate')
     prior_path = previous['native_result']['path']
@@ -278,18 +293,26 @@ def recheck(request):
     if not isinstance(request.get('input_snapshot'), dict):
         raise ValueError('legacy or invalid prepared request lacks a complete input snapshot; prepare again without replacing the existing work item')
     current = prepare(*(request[key] for key in ('prd', 'converge_root', 'project', 'target', 'state_root')),
-                      tracking=request['input_snapshot']['tracking'], attachments=request['input_snapshot']['attachments'])
+                      tracking=request['input_snapshot']['tracking'], attachments=request['input_snapshot']['attachments'],
+                      bundle=request['input_snapshot'].get('bundle', {}).get('path'),
+                      business_target=_business_target(request))
+    saved_snapshot = request['input_snapshot']
+    if (not _same_json(current['input_snapshot'], saved_snapshot)
+            and same_frozen_inputs(current['input_snapshot'], saved_snapshot)):
+        current['input_snapshot'] = saved_snapshot
+        current.pop('contract_fingerprint')
+        current['contract_fingerprint'] = digest(current)
     if 'revision' in request:
         _require_capability(current['converge_root'], 'revise')
         revision = request['revision']
         fields = {'path', 'expected_state_fingerprint', 'impact', 'reason'}
         if not isinstance(revision, dict) or set(revision) not in (fields, fields | {'business_target'}):
             raise ValueError('invalid prepared revision')
-        if 'business_target' in revision and (not isinstance(revision['business_target'], str)
-                or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}', revision['business_target'])):
+        if 'business_target' in revision and not _valid_target(
+                revision['business_target'], snapshot_requirement_code(current['input_snapshot'])):
             raise ValueError('invalid revision business target')
         report = validate_revision(revision['impact'])
-        if (report['after'] != current['input_snapshot'] or not report['version_changed']
+        if (not same_frozen_inputs(report['after'], current['input_snapshot']) or not report['version_changed']
                 or not isinstance(revision['reason'], str) or not revision['reason'].strip()
                 or not isinstance(revision['expected_state_fingerprint'], str)
                 or not re.fullmatch('[a-f0-9]{64}', revision['expected_state_fingerprint'])
@@ -306,7 +329,7 @@ def recheck(request):
         current.pop('contract_fingerprint')
         current['iteration'] = request['iteration']
         current['contract_fingerprint'] = digest(current)
-    if current != request:
+    if not _same_json(current, request):
         raise ValueError('prepared PRD, project or provider changed; prepare again')
     return current
 
@@ -345,8 +368,11 @@ def adopt(request):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ('prd', 'converge-root', 'project', 'target', 'state-root'):
+    for name in ('converge-root', 'project', 'target', 'state-root'):
         parser.add_argument('--' + name)
+    product = parser.add_mutually_exclusive_group()
+    product.add_argument('--prd')
+    product.add_argument('--bundle', help='complete Product Bundle for a confirmed role PRD group')
     parser.add_argument('--adopt', action='store_true')
     parser.add_argument('--tracking', help='explicit sibling tracking document')
     parser.add_argument('--attachments', help='JSON mapping resource references to local snapshot files')
@@ -360,13 +386,13 @@ def main():
     args = parser.parse_args()
     try:
         if args.check_provider:
-            if not args.converge_root or args.adopt or args.prepared or args.prd:
+            if not args.converge_root or args.adopt or args.prepared or args.prd or args.bundle:
                 raise ValueError('provider check requires a Converge root and cannot adopt or mix product inputs')
             report = provider_capabilities(args.converge_root, args.capability)
             print(json.dumps(report, ensure_ascii=False))
             return 0 if report['ready'] else 1
         if args.prepared:
-            if any(getattr(args, key) is not None for key in ('prd', 'converge_root', 'project', 'target', 'state_root', 'tracking', 'attachments', 'previous_handoff', 'impact_report', 'previous_iteration')):
+            if any(getattr(args, key) is not None for key in ('prd', 'bundle', 'converge_root', 'project', 'target', 'state_root', 'tracking', 'attachments', 'previous_handoff', 'impact_report', 'previous_iteration')):
                 raise ValueError('saved request cannot be combined with new handoff inputs')
             request = json.loads(Path(args.prepared).read_text())
             if request.get('adopted') is True:
@@ -374,7 +400,7 @@ def main():
             request.pop('adopted', None)
             recheck(request)
         else:
-            if not all(getattr(args, key) for key in ('prd', 'converge_root', 'project', 'target', 'state_root')):
+            if not (args.prd or args.bundle) or not all(getattr(args, key) for key in ('converge_root', 'project', 'target', 'state_root')):
                 raise ValueError('PRD, Converge root, project, target and state root are required')
             request = prepare_cli(args)
         if args.adopt and args.expected_contract != request['contract_fingerprint']:
@@ -394,17 +420,20 @@ def prepare_cli(args):
         if not isinstance(attachments, dict) or any(not isinstance(v, str) or not v for v in attachments.values()):
             raise ValueError('attachments must map references to nonempty file paths')
         attachments = {key: str((source.parent / value).resolve()) for key, value in attachments.items()}
-    request = prepare(args.prd, args.converge_root, args.project, args.target, args.state_root,
-                      tracking=args.tracking, attachments=attachments)
     if args.previous_handoff and args.previous_iteration:
         raise ValueError('choose active revision or completed iteration')
     if bool(args.previous_handoff or args.previous_iteration) != bool(args.impact_report):
         raise ValueError('explicit revision or iteration requires both previous handoff and impact report')
+    predecessor = args.previous_handoff or args.previous_iteration
+    previous = json.loads(Path(predecessor).read_text()) if predecessor else None
+    request = prepare(args.prd, args.converge_root, args.project, args.target, args.state_root,
+                      tracking=args.tracking, attachments=attachments, bundle=args.bundle,
+                      business_target=_business_target(previous) if previous else None)
     if args.previous_handoff:
-        request = prepare_revision(json.loads(Path(args.previous_handoff).read_text()), request,
+        request = prepare_revision(previous, request,
                                    json.loads(Path(args.impact_report).read_text()))
     if args.previous_iteration:
-        request = prepare_iteration(json.loads(Path(args.previous_iteration).read_text()), request,
+        request = prepare_iteration(previous, request,
                                     json.loads(Path(args.impact_report).read_text()))
     return request
 

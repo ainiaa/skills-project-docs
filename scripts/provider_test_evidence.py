@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from product_inputs import freeze_inputs, require_current_inputs, validate_snapshot
+from product_inputs import freeze_inputs, require_current_inputs, same_frozen_inputs, validate_snapshot
 
 
 # Validate with the explicitly selected provider's own receipt and selector rules.
@@ -61,9 +61,12 @@ def check(prd, links, provider, workspace, baseline):
         if frozen is not None:
             validate_snapshot(frozen)
         snapshot = freeze_inputs(prd, tracking=frozen['tracking'] if frozen else None,
-                                 attachments=frozen['attachments'] if frozen else None)
-        if frozen is not None and frozen != snapshot:
-            raise ValueError('mapping product inputs changed')
+                                 attachments=frozen['attachments'] if frozen else None,
+                                 bundle=frozen.get('bundle', {}).get('path') if frozen else None)
+        if frozen is not None:
+            if not same_frozen_inputs(frozen, snapshot):
+                raise ValueError('mapping product inputs changed')
+            snapshot = frozen
         if frozen is None and len(snapshot['files']) != 1:
             raise ValueError('mapping must freeze all product inputs, including attachments')
         version, acceptance = snapshot['product_version'], snapshot['acceptance']

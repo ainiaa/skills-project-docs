@@ -32,9 +32,9 @@ def _project_changes(root, base=None):
     """Return project paths changed since base, including uncommitted files."""
     commands = []
     if base:
-        commands.append(["diff", "--name-only", "-z", base, "HEAD", "--", "."])
-    commands.extend((["diff", "--cached", "--name-only", "-z", "--", "."],
-                     ["diff", "--name-only", "-z", "--", "."],
+        commands.append(["diff", "--relative", "--no-renames", "--name-only", "-z", base, "HEAD", "--", "."])
+    commands.extend((["diff", "--cached", "--relative", "--no-renames", "--name-only", "-z", "--", "."],
+                     ["diff", "--relative", "--no-renames", "--name-only", "-z", "--", "."],
                      ["ls-files", "--others", "--exclude-standard", "-z", "--", "."]))
     changed = set()
     for arguments in commands:
@@ -162,7 +162,7 @@ def build_context(root):
     return context
 
 
-def _check_evidence(value, root, label, problems):
+def _check_evidence(value, root, label, problems, *, read_source=None):
     if not isinstance(value, list) or not value:
         problems.append(f"{label}: evidence must be a non-empty list")
         return []
@@ -185,7 +185,8 @@ def _check_evidence(value, root, label, problems):
             problems.append(f"{target}: path is outside source root or missing: {relative}")
             continue
         try:
-            lines = path.read_text(encoding="utf-8").splitlines()
+            content = path.read_text(encoding="utf-8") if read_source is None else read_source(path, root / relative)
+            lines = content.splitlines()
         except (OSError, UnicodeError):
             problems.append(f"{target}: source is unreadable: {relative}")
             continue

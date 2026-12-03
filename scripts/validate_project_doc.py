@@ -8,6 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from diagram_render_receipt import file_sha256, validate_render_binding
 from generate_architecture import _check_export
 
 
@@ -28,6 +29,7 @@ IMAGE = re.compile(r"!\[[^]]*\]\((?:<([^>]+)>|([^)\s]+))\)")
 LINK = re.compile(r"(?<!!)\[[^]]+\]\((?:<([^>]+)>|([^)\s]+))\)")
 MERMAID = re.compile(r"(?ms)^```mermaid[^\n]*\n(.+?)^```[ \t]*$")
 REVISION = re.compile(r"(?m)^>\s*源代码版本：\s*([0-9a-fA-F]{40}|[0-9a-fA-F]{64}|非Git仓库)\s*$")
+DIAGRAM_EXTENSIONS = {"mermaid": ".mmd", "plantuml": ".puml", "drawio": ".drawio", "archify": ".archify.json"}
 
 
 def _outline(content):
@@ -107,9 +109,7 @@ def _portable_file(target, document):
     return path if path.is_relative_to(document.parent.resolve()) and path.is_file() else None
 
 
-def _ir_bundle_evidence(path, document, engine, images):
-    if document is None:
-        return "IR 交付目录未知"
+def _ir_bundle_evidence(path, document, engine, images, *, required):
     for parent in path.parents:
         if not parent.is_relative_to(document.parent.resolve()):
             break
@@ -117,45 +117,99 @@ def _ir_bundle_evidence(path, document, engine, images):
         if not manifest.is_file():
             continue
         if not manifest.resolve().is_relative_to(document.parent.resolve()):
-            return "IR 交付清单不在交付目录"
+            raise ValueError("IR 交付清单不在交付目录")
         try:
             report = json.loads(manifest.read_text(encoding="utf-8"))
-            relative_source = path.relative_to(parent).as_posix()
-            relative_images = {image.relative_to(parent).as_posix() for image in images
-                               if image.is_relative_to(parent)}
         except (OSError, ValueError):
-            return "IR 交付清单无法读取"
+            if not required:
+                continue
+            raise ValueError("IR 交付清单无法读取")
         if not isinstance(report, dict) or not isinstance(report.get("views"), dict):
-            return "IR 交付清单格式无效"
+            if not required:
+                continue
+            raise ValueError("IR 交付清单格式无效")
+        relative_source = path.relative_to(parent).as_posix()
+        stem = path.name[:-len(DIAGRAM_EXTENSIONS[engine])]
+        prefix = f"{stem}.{engine}."
+        relative_images = {image.relative_to(parent).as_posix(): image for image in images if image.is_relative_to(parent)}
         if report.get("coverageCheck") != "pass" or report.get("geometryCheck") != "pass":
-            return "IR 交付清单未通过覆盖或几何校验"
+            raise ValueError("IR 交付清单未通过覆盖或几何校验")
         for view in report["views"].values():
             if (not isinstance(view, dict) or not isinstance(view.get("artifacts"), list)
                     or not all(isinstance(item, str) for item in view["artifacts"])
                     or not isinstance(view.get("rendererChecks"), dict)):
-                return "IR 交付清单视图格式无效"
+                raise ValueError("IR 交付清单视图格式无效")
             artifacts = set(view.get("artifacts", []))
             if relative_source in artifacts:
-                if view.get("rendererChecks", {}).get(engine) != "pass" or not artifacts.intersection(relative_images):
-                    return "IR 交付清单未覆盖图源及图片"
-                return None
-        return "IR 交付清单未记录图源"
-    return "证据清单缺失：diagram.evidence.json 或 IR manifest.json"
+                matched = artifacts.intersection(relative_images)
+                if len(view["rendererChecks"]) > 1:
+                    matched = {name for name in matched if relative_images[name].name.startswith(prefix)}
+                if view["rendererChecks"].get(engine) != "pass" or not matched:
+                    raise ValueError("IR 交付清单未覆盖图源及图片")
+                if "files" not in report:
+                    return set()
+                digests = report["files"]
+                if not isinstance(digests, dict):
+                    raise ValueError("IR 交付清单文件摘要格式无效")
+                for name in {relative_source, *matched}:
+                    if file_sha256(parent / name) != digests.get(name):
+                        raise ValueError(f"IR 交付文件摘要不匹配：{name}")
+                return {relative_images[name] for name in matched}
+        if required:
+            raise ValueError("IR 交付清单未记录图源")
+    if required:
+        raise ValueError("证据清单缺失：diagram.evidence.json 或 IR manifest.json")
+    return set()
 
 
-def _render_native_source(path, source=None, document=None, images=()):
-    engine = ({".mmd": "mermaid", ".puml": "plantuml", ".drawio": "drawio"}.get(path.suffix.lower())
-              or ("archify" if path.name.endswith(".archify.json") else None))
+def _native_render_binding(path, engine, document, images, receipt):
+    root = document.parent.resolve()
+    if not receipt.resolve().is_relative_to(root):
+        raise ValueError("渲染回执不在交付目录")
+    data = json.loads(receipt.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("engine") != engine or not isinstance(data.get("exports"), list):
+        raise ValueError("渲染回执格式无效")
+    names = {item["path"] for item in data["exports"] if isinstance(item, dict) and isinstance(item.get("path"), str)}
+    matched = {image for image in images if image.parent == path.parent and image.name in names}
+    if not matched:
+        raise ValueError("渲染回执未绑定本节引用的图片")
+
+    def reference(item):
+        return {"path": item.relative_to(root).as_posix(), "sha256": file_sha256(item)}
+
+    def dependency_digest(name):
+        dependency = _portable_file(name, document)
+        return file_sha256(dependency) if dependency is not None else None
+
+    validate_render_binding(data, {"source": reference(path), "exports": [reference(image) for image in sorted(matched)],
+                                   "renderReceipt": reference(receipt)},
+                            drawio_source=path.read_bytes() if engine == "drawio" else None,
+                            plantuml_source=path.read_bytes() if engine == "plantuml" else None,
+                            dependency_digest=dependency_digest, load_json=lambda obj: obj)
+    return matched
+
+
+def _render_native_source(path, source=None, document=None, images=(), bound=None):
+    engine = next((kind for kind, extension in DIAGRAM_EXTENSIONS.items()
+                   if path.name.lower().endswith(extension)), None)
     if engine is None:
         return "不支持的图源格式"
     evidence = path.with_name("diagram.evidence.json") if source is not None else None
     if evidence is not None and document is not None and evidence.is_file() and not evidence.resolve().is_relative_to(document.parent.resolve()):
         return "证据清单不在交付目录"
-    if evidence is not None and not evidence.is_file():
-        error = _ir_bundle_evidence(path, document, engine, images)
-        if error:
-            return error
-        evidence = None
+    if document is not None:
+        stem = path.name[:-len(DIAGRAM_EXTENSIONS[engine])]
+        receipt = path.with_name(f"{stem}.{engine}.render.json")
+        try:
+            if evidence is not None and not evidence.is_file():
+                bound.update(_ir_bundle_evidence(path, document, engine, images, required=True))
+                evidence = None
+            elif evidence is None and not receipt.exists():
+                bound.update(_ir_bundle_evidence(path, document, engine, images, required=False))
+            if receipt.exists() or receipt.is_symlink():
+                bound.update(_native_render_binding(path, engine, document, images, receipt))
+        except (OSError, ValueError) as error:
+            return str(error)
     with tempfile.TemporaryDirectory() as directory:
         try:
             command = [sys.executable, str(Path(__file__).with_name("render_native_diagram.py")),
@@ -180,9 +234,11 @@ def _render_native_source(path, source=None, document=None, images=()):
     return None
 
 
-def _architecture_diagram_problems(sections, document, check_diagrams=False, source=None):
+def _architecture_diagram_problems(sections, document, check_diagrams=False, source=None, *,
+                                   require_render_receipts=False, report=None):
     required = {"1. 系统全景": "系统架构全景图", "2. 核心流程": "核心流程图"}
     problems = []
+    image_bindings = []
     for name, lines in sections:
         for image in IMAGE.finditer("\n".join(lines)):
             target = image[1] or image[2]
@@ -232,11 +288,26 @@ def _architecture_diagram_problems(sections, document, check_diagrams=False, sou
                         sources.append(path)
             if not sources:
                 problems.append(f"缺少{label}的本地可编辑图源：{name}")
+            bound = set()
             for path in set(sources):
-                error = _render_native_source(path, source, document, image_paths)
+                error = _render_native_source(path, source, document, image_paths, bound)
                 if error:
                     problems.append(f"可编辑图源渲染失败：{path.name}：{error}")
+            uncovered = set(image_paths) - bound
+            image_bindings.append(not uncovered and len(image_paths) == len(images))
+            if uncovered and require_render_receipts:
+                names = ", ".join(path.name for path in sorted(uncovered))
+                problems.append(f"配图缺少匹配的渲染回执或 IR 摘要：{names}")
+    if check_diagrams and report is not None:
+        report["diagramRenderCheck"] = ("bound" if all(image_bindings) else "unverified") if image_bindings else "not_applicable"
     return problems
+
+
+def source_reference_path(root, reference):
+    try:
+        return (root / reference).resolve()
+    except RuntimeError as error:
+        raise ValueError(f"cannot resolve source reference: {reference}") from error
 
 
 def _source_problems(content, sections, source):
@@ -255,11 +326,10 @@ def _source_problems(content, sections, source):
         if not references and not WEB_REF.search(body) and not unknown_only:
             problems.append(f"章节缺少来源：{name}")
         for reference in references:
-            path = Path(reference["path"])
-            path = path if path.is_absolute() else root / path
             try:
+                path = source_reference_path(root, reference["path"])
                 line_count = len(path.read_text(encoding="utf-8").splitlines())
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError, ValueError):
                 problems.append(f"来源文件无法读取：{reference[0]}")
                 continue
             if int(reference["line"]) < 1 or int(reference["line"]) > line_count:
@@ -267,7 +337,8 @@ def _source_problems(content, sections, source):
     return problems
 
 
-def validate(kind, content, source=None, document=None, check_diagrams=False):
+def validate(kind, content, source=None, document=None, check_diagrams=False, *,
+             require_render_receipts=False, report=None):
     template = Path(__file__).resolve().parents[1] / "skills" / "project-docs-overview" / "assets" / TEMPLATES[kind]
     template_titles, template_sections = _outline(template.read_text(encoding="utf-8"))
     titles, sections = _outline(content)
@@ -288,7 +359,8 @@ def validate(kind, content, source=None, document=None, check_diagrams=False):
             problems.append(f"空表格：{name}")
     if kind == "architecture":
         problems.extend(_architecture_assessment_problems(sections))
-        problems.extend(_architecture_diagram_problems(sections, document, check_diagrams, source))
+        problems.extend(_architecture_diagram_problems(sections, document, check_diagrams, source,
+                                                       require_render_receipts=require_render_receipts, report=report))
     if source is not None:
         problems.extend(_source_problems(content, sections, source))
     return problems
@@ -300,16 +372,21 @@ def main():
     parser.add_argument("--file", type=Path, required=True)
     parser.add_argument("--source", type=Path, help="strict mode: check source revision and cited source lines")
     parser.add_argument("--check-diagrams", action="store_true", help="render architecture diagrams with official engines")
+    parser.add_argument("--require-diagram-render-receipts", action="store_true",
+                        help="require each embedded architecture image to match a render receipt or IR digest")
     args = parser.parse_args()
+    report = {}
     try:
         content = args.file.read_text(encoding="utf-8")
         if args.source and not args.source.is_dir():
             raise OSError("--source must be an existing directory")
-        problems = validate(args.kind, content, args.source, args.file, args.check_diagrams)
+        problems = validate(args.kind, content, args.source, args.file,
+                            args.check_diagrams or args.require_diagram_render_receipts,
+                            require_render_receipts=args.require_diagram_render_receipts, report=report)
     except (OSError, UnicodeError) as error:
         problems = [f"无法读取文档：{error}"]
     print(json.dumps({"valid": not problems, "kind": args.kind, "file": str(args.file),
-                      "problems": problems}, ensure_ascii=False))
+                      "problems": problems, **report}, ensure_ascii=False))
     return 1 if problems else 0
 
 

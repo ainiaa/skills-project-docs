@@ -6,7 +6,7 @@
 
 ## 完整输入与准备材料
 
-项目特殊检查需要机器对账时，在唯一主文或追踪文件中放一份 `project-checks` JSON代码块，不复制规则正文：
+项目特殊检查需要机器对账时，在唯一主文或追踪文件中放一份 `project-checks` JSON 代码块。角色组使用正式追踪基线，放在角色稿、工程方案或验收稿中时校验会报错。
 
 ```project-checks
 {"items":[{"id":"PROJECT-KEEP-ID","stage":"L3","check":"acceptance","required":true,"method":"review","requirements":["FR-001"],"source":{"path":"decisions.md","sha256":"实际摘要","quote":"原始决定中的具体规则"}}],"changes":[]}
@@ -52,6 +52,10 @@ python3 <集合>/scripts/product_revision.py --before adopted-v1.json --after pr
 映射示例：`{"FR-001":["requirement-artifact"],"FR-002":["other-artifact"]}`。有记录时须覆盖旧新FR的并集，指向实际存在的唯一产物ID；缺映射、未知端点或依赖环拒绝。可同时省略record/bindings，只比较需求，但结果明确为`requirements_only`，不能当作工程影响完整证明。
 
 结果分列FR、AC、文件的新增/修改/删除/未变。规则、关联来源或附件变化影响所属FR和AC；仅产品版本/确认记录变化不自动判成业务规则变化。沿显式映射和记录的depends_on传播直接/间接影响，不把上游或独立分支一并失效。未声明关系无法自动发现；代码影响仍用现有CodeGraph及源码/测试核对，不推测未采集的依赖已被覆盖。
+
+需求已声明编码后，修订沿用该编码。传入 Lifecycle 记录时，其 `subject_ref` 须与该需求编码一致，生成和应用报告时都会校验。计算角色组影响时按 FR 章节或规则标记归属正文。测试稿和 Bundle 中独立关联的工程方案、验收稿按 AC 的所属 FR 归属。文档共享正文和无法归属的引用影响该稿覆盖的 FR。完整文件摘要用于冻结、复验及列出物理文件变化。保存的输入快照可直接用于新比较。
+
+升级前的报告若已应用，先用 `product_revision.py --report <原报告>` 查看补差。预览列出新增受影响的需求、验收和产物。确认后对同一份原报告传 `--apply --expected-impact <补差预览的 fingerprint>`。校验器根据 Lifecycle 历史核对已应用的影响，只写入补差范围，并支持重放。联合接管遇到未确认的补差时，先完成这一步，再用原接管请求重试。解析规则升级后，工具允许已验证且冻结文件、路径、正文及附件完全一致的快照继续使用原接管请求。旧报告尚未应用时，用原冻结输入生成新报告。首次补差前若记录已继续推进且无法核对安全的写入点，保留现状并核对后续记录。
 
 报告内的候选记录将受影响产物增一版本并设为pending_confirmation，保留旧证据和依赖版本，使旧证据及旧依赖不能认证新版本；独立产物保持。确认后由原Lifecycle流程审查、更新依赖版本并补新证据，不自动重新绑定旧观察。
 

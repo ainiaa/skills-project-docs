@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
+from collections import defaultdict, deque
 from pathlib import Path
 
 from architecture_ir import _check_evidence, _xml_safe
@@ -49,6 +50,91 @@ def _oneof(value, allowed):
 def _check_xml_text(value, label, problems):
     if isinstance(value, str) and not _xml_safe(value):
         problems.append(f"{label}: contains characters unsupported by XML")
+
+
+def _bpmn_reachability(nodes, outgoing, incoming):
+    def visit(start, adjacency):
+        pending = list(start)
+        visited = set(pending)
+        while pending:
+            for target in adjacency.get(pending.pop(), ()):
+                if target not in visited:
+                    visited.add(target)
+                    pending.append(target)
+        return visited
+
+    starts = [ident for ident, node in nodes.items() if node.get("type") == "start_event"]
+    ends = [ident for ident, node in nodes.items() if node.get("type") == "end_event"]
+    from_start = visit(starts, outgoing)
+    to_end = visit(ends, incoming)
+    problems = []
+    for ident, node in nodes.items():
+        if ident not in from_start:
+            problems.append(f"BPMN {node.get('pool')}/{ident}: unreachable from start by sequence flow")
+        if ident not in to_end:
+            problems.append(f"BPMN {node.get('pool')}/{ident}: cannot reach an end by sequence flow")
+    return problems
+
+
+def _bpmn_gateway_problems(nodes, outgoing, incoming):
+    """Detect parallel joins waiting on at least two isolated paths of a single-token choice."""
+    def single_entry(split):
+        visited = {split}
+        node = split
+        while len(incoming.get(node, ())) == 1:
+            previous, = incoming[node]
+            kind = nodes[previous]["type"]
+            if previous in visited or (
+                    kind not in {"parallel_gateway", "exclusive_gateway"} and outgoing.get(previous) != [node]):
+                return False
+            if kind == "start_event":
+                return True
+            if kind not in {"task", "parallel_gateway", "exclusive_gateway"}:
+                return False
+            visited.add(previous)
+            node = previous
+        return False
+
+    def branch_joins(split, start):
+        visited, ends = set(), set()
+        pending = [(split, start)]
+        while pending:
+            previous, node = pending.pop()
+            if node == split:
+                return set()
+            kind = nodes[node]["type"]
+            if kind == "parallel_gateway":
+                ends.add((node, previous))
+                continue
+            if node in visited:
+                continue
+            successors = outgoing.get(node, ())
+            if kind == "end_event":
+                continue
+            if kind != "exclusive_gateway" and (kind != "task" or len(successors) != 1):
+                return set()
+            visited.add(node)
+            pending.extend((node, successor) for successor in successors)
+        # An outside input could activate a branch independently of this decision.
+        for node in visited:
+            if any(previous not in visited and not (previous == split and node == start)
+                   for previous in incoming.get(node, ())):
+                return set()
+        return ends
+
+    problems = []
+    for split, node in nodes.items():
+        branches = outgoing.get(split, ())
+        if node["type"] != "exclusive_gateway" or len(branches) < 2 or not single_entry(split):
+            continue
+        parents_by_join = {}
+        for branch in branches:
+            for join, parent in branch_joins(split, branch):
+                parents_by_join.setdefault(join, {}).setdefault(branch, set()).add(parent)
+        for join, branches_by_parent in sorted(parents_by_join.items()):
+            if len(branches_by_parent) > 1 and len(set().union(*branches_by_parent.values())) > 1:
+                problems.append(f"BPMN {node['pool']}/{split}: exclusive split cannot satisfy parallel join {join}")
+    return problems
 
 
 def validate_view(ir, root):
@@ -126,6 +212,10 @@ def validate_view(ir, root):
         elif profile == "bpmn-process":
             if not _word(item.get("pool")) or not _word(item.get("lane")):
                 problems.append(f"{label}: BPMN pool and lane are required")
+            event_kind = item.get("eventKind", "none")
+            if event_kind not in ("none", "message") or (
+                    "eventKind" in item and kind not in ("start_event", "end_event")):
+                problems.append(f"{label}: eventKind is supported only for BPMN start and end events")
         elif profile == "erd":
             fields = item.get("fields", [])
             if not isinstance(fields, list):
@@ -147,6 +237,7 @@ def validate_view(ir, root):
         if not {"start_event", "end_event"}.issubset(kinds):
             problems.append("BPMN process needs start and end events")
     orders = set()
+    outgoing, incoming = {}, {}
     for index, item in enumerate(relations):
         label = f"relations[{index}]"
         if not isinstance(item, dict):
@@ -191,22 +282,38 @@ def validate_view(ir, root):
                 problems.append(f"{label}: invalid message kind")
         elif profile == "bpmn-process":
             kind = item.get("kind")
-            different = by_id[source].get("pool") != by_id[target].get("pool")
-            if not _oneof(kind, {"sequence", "message"}):
+            origin, destination = by_id[source], by_id[target]
+            first, last = origin.get("type"), destination.get("type")
+            different = origin.get("pool") != destination.get("pool")
+            if kind == "sequence":
+                if different:
+                    problems.append(f"{label}: sequence flow cannot connect different pools")
+                elif first == "end_event" or last == "start_event":
+                    problems.append(f"{label}: invalid sequence event flow direction")
+                else:
+                    outgoing.setdefault(source, []).append(target)
+                    incoming.setdefault(target, []).append(source)
+            elif kind == "message":
+                if not different:
+                    problems.append(f"{label}: message flow requires different pools")
+                if first in ("exclusive_gateway", "parallel_gateway") or last in ("exclusive_gateway", "parallel_gateway"):
+                    problems.append(f"{label}: BPMN gateway cannot be a message flow endpoint")
+                if first == "start_event" or last == "end_event":
+                    problems.append(f"{label}: invalid message event flow direction")
+                if ((first == "end_event" and origin.get("eventKind") != "message")
+                        or (last == "start_event" and destination.get("eventKind") != "message")):
+                    problems.append(f"{label}: message flow requires a message event")
+            else:
                 problems.append(f"{label}: invalid BPMN flow kind")
-            elif kind == "sequence" and different:
-                problems.append(f"{label}: sequence flow cannot connect different pools")
-            elif kind == "message" and not different:
-                problems.append(f"{label}: message flow requires different pools")
-            if kind == "message" and (str(by_id[source].get("type", "")).endswith("gateway") or
-                                      str(by_id[target].get("type", "")).endswith("gateway")):
-                problems.append(f"{label}: BPMN gateway cannot be a message flow endpoint")
-            if by_id[source].get("type") == "end_event" or by_id[target].get("type") == "start_event":
-                problems.append(f"{label}: invalid event flow direction")
         elif profile == "erd":
             if (not _oneof(item.get("fromCardinality"), CARDINALITIES) or
                     not _oneof(item.get("toCardinality"), CARDINALITIES)):
                 problems.append(f"{label}: explicit Crow's Foot cardinality is required")
+            if "identifying" in item and not isinstance(item["identifying"], bool):
+                problems.append(f"{label}: identifying must be a boolean")
+    if profile == "bpmn-process" and not problems:
+        problems.extend(_bpmn_reachability(by_id, outgoing, incoming))
+        problems.extend(_bpmn_gateway_problems(by_id, outgoing, incoming))
     return problems
 
 
@@ -303,6 +410,50 @@ def _edge(root, ident, value, source, target, style, points=()):
         route = ET.SubElement(geometry, "Array", {"as": "points"})
         for x, y in points:
             ET.SubElement(route, "mxPoint", {"x": str(int(x)), "y": str(int(y))})
+
+
+def _bpmn_layout_ranks(ir):
+    """Rank sequences by dependency, using distance from the start for cycles."""
+    outgoing = defaultdict(list)
+    remaining = dict.fromkeys((item["id"] for item in ir["elements"]), 0)
+    for relation in ir["relations"]:
+        if relation["kind"] == "sequence":
+            outgoing[relation["from"]].append(relation["to"])
+            remaining[relation["to"]] += 1
+
+    ranks = {}
+    pending = deque((item["id"], 0) for item in ir["elements"] if item["type"] == "start_event")
+    while pending:
+        node, distance = pending.popleft()
+        if node not in ranks:
+            ranks[node] = distance
+            pending.extend((child, distance + 1) for child in outgoing[node] if child not in ranks)
+
+    # A join in a directed acyclic part follows its longest incoming path.
+    pending = deque(node for node, count in remaining.items() if count == 0)
+    floors = defaultdict(int)
+    while pending:
+        node = pending.popleft()
+        ranks[node] = floors[node]
+        for child in outgoing[node]:
+            floors[child] = max(floors[child], ranks[node] + 1)
+            remaining[child] -= 1
+            if remaining[child] == 0:
+                pending.append(child)
+    return ranks
+
+
+def _bpmn_lane_rows(items, ranks, columns):
+    bands = defaultdict(lambda: defaultdict(list))
+    for item in sorted(items, key=lambda entry: (ranks.get(entry["id"], 0), entry["id"])):
+        band, column = divmod(ranks.get(item["id"], 0), columns)
+        bands[band][column].append(item)
+    rows = []
+    for band in sorted(bands):
+        slots = bands[band]
+        for index in range(max(map(len, slots.values()))):
+            rows.append([(column, items[index]) for column, items in slots.items() if index < len(items)])
+    return rows
 
 
 def _drawio(ir):
@@ -470,29 +621,45 @@ def _drawio(ir):
                 ET.SubElement(geometry, "mxPoint", {"x": str(target_x), "y": str(y),
                                                     "as": "targetPoint"})
     elif profile == "bpmn-process":
+        ranks = _bpmn_layout_ranks(ir)
         pools = {}
         for item in ir["elements"]:
             pools.setdefault(item["pool"], {}).setdefault(item["lane"], []).append(item)
         next_y = 145
-        for pool_index, (pool, lanes) in enumerate(pools.items()):
-            lane_heights = {lane: max(160, 50 + ((len(items) + 5) // 6) * 120)
-                            for lane, items in lanes.items()}
+        rightmost = 0
+        for pool_index, (pool, lanes) in enumerate(sorted(pools.items())):
+            columns = min(6, max(ranks.get(item["id"], 0)
+                                 for items in lanes.values() for item in items) + 1)
+            pool_right = 240 + (columns - 1) * 250 + 180 + 65
+            rightmost = max(rightmost, pool_right)
+            rows = {lane: _bpmn_lane_rows(items, ranks, columns) for lane, items in lanes.items()}
+            lane_heights = {lane: max(160, 50 + len(positions_in_lane) * 120)
+                            for lane, positions_in_lane in rows.items()}
             pool_height = 42 + sum(lane_heights.values())
-            _cell(root, "pool_" + str(pool_index), pool, 45, next_y, 1780, pool_height,
+            _cell(root, "pool_" + str(pool_index), pool, 45, next_y, pool_right - 45, pool_height,
                   "container=1;rounded=0;html=0;fillColor=#F1F5F9;strokeColor=#64748B;fontSize=17;align=left;verticalAlign=top;spacing=12;")
             lane_y = next_y + 42
-            for lane_index, (lane, items) in enumerate(lanes.items()):
+            lane_order = sorted(lanes, key=lambda lane: (min(ranks.get(item["id"], 0) for item in lanes[lane]), lane))
+            for lane_index, lane in enumerate(lane_order):
                 height = lane_heights[lane]
-                _cell(root, f"lane_{pool_index}_{lane_index}", lane, 105, lane_y, 1720, height,
+                _cell(root, f"lane_{pool_index}_{lane_index}", lane, 105, lane_y, pool_right - 105, height,
                       "swimlane;html=0;rounded=0;fillColor=#FFFFFF;strokeColor=#94A3B8;fontSize=16;")
-                for index, item in enumerate(items):
-                    positions[item["id"]] = (240 + (index % 6) * 250,
-                                             lane_y + 50 + (index // 6) * 120, 180, 72)
+                for index, row in enumerate(rows[lane]):
+                    for column, item in row:
+                        positions[item["id"]] = (240 + column * 250, lane_y + 50 + index * 120, 180, 72)
                 lane_y += height
             next_y += pool_height + 28
+        width = max(rightmost - 60, _display_units(ir["title"]) * 14 + 24, _display_units(legend) * 8 + 24)
+        model = mx.find("diagram/mxGraphModel")
+        model.attrib.update(pageWidth=str(width + 120), pageHeight=str(next_y + 40))
+        for cell_id in ("title", "legend"):
+            cell = root.find(f"mxCell[@id='{cell_id}']/mxGeometry")
+            if cell is not None:
+                cell.set("width", str(width))
         for index, relation in enumerate(ir["relations"]):
-            style = ("edgeStyle=orthogonalEdgeStyle;html=0;endArrow=block;strokeWidth=2;" +
-                     ("dashed=1;" if relation["kind"] == "message" else ""))
+            arrows = ("dashed=1;startArrow=oval;startFill=0;endArrow=block;endFill=0;"
+                      if relation["kind"] == "message" else "endArrow=block;endFill=1;")
+            style = "edgeStyle=orthogonalEdgeStyle;html=0;strokeWidth=2;" + arrows
             _edge(root, "edge_" + str(index), relation["label"], relation["from"], relation["to"], style)
         for item in ir["elements"]:
             x, y, width, height = positions[item["id"]]
@@ -505,9 +672,16 @@ def _drawio(ir):
             elif kind.endswith("gateway"):
                 x += 47
                 width = height = 86
+            marker = ({"parallel_gateway": "+", "exclusive_gateway": "×"}.get(kind)
+                      or ("✉" if item.get("eventKind") == "message" else ""))
             _cell(root, "node_" + item["id"], item["name"], x, y, width, height,
                   style + "whiteSpace=wrap;html=0;fillColor=#FFFFFF;strokeColor=#334155;fontSize=15;" +
-                  ("strokeWidth=3;" if kind == "end_event" else "strokeWidth=1.5;"))
+                  ("strokeWidth=3;" if kind == "end_event" else "strokeWidth=1.5;") +
+                  ("verticalAlign=bottom;spacingBottom=8;" if marker else ""))
+            if marker:
+                _cell(root, "marker_" + item["id"], marker, x + width / 2 - 16, y + 6, 32, 34,
+                      "text;html=0;strokeColor=none;fillColor=none;fontSize=18;fontStyle=1;").set(
+                          "data-diagram-role", "notation-marker")
     else:
         markers = {"1": "ERmandOne", "0..1": "ERzeroToOne",
                    "0..*": "ERzeroToMany", "1..*": "ERoneToMany"}
@@ -518,14 +692,21 @@ def _drawio(ir):
                   "edgeStyle=entityRelationEdgeStyle;html=0;startArrow=" +
                   markers[relation["fromCardinality"]] + ";endArrow=" +
                   markers[relation["toCardinality"]] + ";strokeWidth=2;")
-        for index, item in enumerate(ir["elements"]):
-            fields = "\n".join(field["name"] + ": " + field["type"] +
-                               (" [" + field["key"] + "]" if field.get("key") else "")
-                               for field in item.get("fields", []))
-            label = item["name"] + ("\n" + fields if fields else "")
-            _cell(root, "node_" + item["id"], label, 100 + (index % 4) * 420,
-                  170 + (index // 4) * 230, 330, max(90, 55 + 28 * len(item.get("fields", []))),
-                  "rounded=0;html=0;whiteSpace=wrap;fillColor=#EFF6FF;strokeColor=#475569;fontSize=15;align=left;verticalAlign=top;spacing=12;")
+        elements = ir["elements"]
+        row_y = 170
+        for start in range(0, len(elements), 4):
+            row_height = 0
+            for column, item in enumerate(elements[start:start + 4]):
+                fields = item.get("fields", [])
+                details = [field["name"] + ": " + field["type"] +
+                           (" [" + field["key"] + "]" if field.get("key") else "") for field in fields]
+                label = "\n".join([item["name"], *details])
+                height = max(90, 55 + 28 * len(fields))
+                _cell(root, "node_" + item["id"], label, 100 + column * 420, row_y, 330, height,
+                      "rounded=0;html=0;whiteSpace=wrap;fillColor=#EFF6FF;strokeColor=#475569;fontSize=15;align=left;verticalAlign=top;spacing=12;")
+                row_height = max(row_height, height)
+            row_y += max(230, row_height + 35)
+        mx.find("diagram/mxGraphModel").set("pageHeight", str(row_y + 35))
     return ET.tostring(mx, encoding="unicode") + "\n"
 
 
@@ -622,7 +803,10 @@ def _mermaid(ir):
         if scoped_type and not supporting:
             lines.append("}")
         for relation in ir["relations"]:
-            lines.append(f'Rel({relation["from"]}, {relation["to"]}, "{_safe(relation["label"])}")')
+            args = [relation["from"], relation["to"], '"' + _safe(relation["label"]) + '"']
+            if relation.get("technology"):
+                args.append('"' + _safe(relation["technology"]) + '"')
+            lines.append("Rel(" + ", ".join(args) + ")")
     elif profile == "uml-sequence":
         lines = ["sequenceDiagram"]
         for item in ir["elements"]:
@@ -633,15 +817,22 @@ def _mermaid(ir):
     else:
         lines = ["erDiagram"]
         for item in ir["elements"]:
-            lines.append("  " + item["id"] + " {")
-            for field in item.get("fields", []):
+            declaration = f'  {item["id"]}["{_safe(item["name"])}"]'
+            fields = item.get("fields", [])
+            lines.append(declaration + (" {" if fields else ""))
+            for field in fields:
                 key = " " + field["key"] if field.get("key") else ""
                 lines.append(f'    {_safe(field["type"])} {_safe(field["name"])}{key}')
-            lines.append("  }")
+            if fields:
+                lines.append("  }")
         left = {"1": "||", "0..1": "o|", "0..*": "}o", "1..*": "}|"}
         right = {"1": "||", "0..1": "o|", "0..*": "o{", "1..*": "|{"}
         for relation in ir["relations"]:
-            lines.append(f'  {relation["from"]} {left[relation["fromCardinality"]]}--{right[relation["toCardinality"]]} {relation["to"]} : {_safe(relation["label"])}')
+            if not isinstance(relation.get("identifying"), bool):
+                raise ValueError(f'Mermaid ERD relation {relation["from"]} → {relation["to"]} needs evidence-backed identifying (true or false)')
+            link = "--" if relation["identifying"] else ".."
+            lines.append(f'  {relation["from"]} {left[relation["fromCardinality"]]}{link}'
+                         f'{right[relation["toCardinality"]]} {relation["to"]} : "{_safe(relation["label"])}"')
     return "\n".join(lines) + "\n"
 
 

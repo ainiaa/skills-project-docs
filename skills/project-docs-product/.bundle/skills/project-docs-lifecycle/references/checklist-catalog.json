@@ -179,13 +179,13 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-product/references/workflow.md",
-          "sha256": "de5c1bf94e53c37435cdbf8b73232456bf452645b9941dd3b7e82891e0e5fc9d",
+          "sha256": "c15368b7eac7c0d7124ccd489ecd22be5e8e82dbe2c212a12963b0e0ab9abd72",
           "quote": "原始诉求→正文规则→FR/AC"
         },
         {
           "kind": "local_regression",
           "path": "scripts/test_lifecycle_quality.py",
-          "sha256": "c5c4a2c08f585066f135084ceb5692062803c3cf5a92116effdbb628090147a6",
+          "sha256": "13db2c28d03c7208dd1ba3f3f19a972eb13df9ce8a38aca827c2643a4509815a",
           "quote": "test_supporting_sources_do_not_replace_even_an_identical_other_artifact"
         }
       ]
@@ -245,7 +245,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-product/references/workflow.md",
-          "sha256": "de5c1bf94e53c37435cdbf8b73232456bf452645b9941dd3b7e82891e0e5fc9d",
+          "sha256": "c15368b7eac7c0d7124ccd489ecd22be5e8e82dbe2c212a12963b0e0ab9abd72",
           "quote": "区分成功、确定失败与结果未知"
         }
       ]
@@ -263,7 +263,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-product/references/workflow.md",
-          "sha256": "de5c1bf94e53c37435cdbf8b73232456bf452645b9941dd3b7e82891e0e5fc9d",
+          "sha256": "c15368b7eac7c0d7124ccd489ecd22be5e8e82dbe2c212a12963b0e0ab9abd72",
           "quote": "涉及计算才复算数值"
         }
       ]
@@ -317,7 +317,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-product/references/prototype.md",
-          "sha256": "93354edfb99bad4c971d66ac778a21ec4ef4c17276fd29f8dd3143e0a382fac4",
+          "sha256": "7edfd38bceb4c298f906466ab0a974c1f7c43264ecf272886cc96d7f6a2df83a",
           "quote": "覆盖表中每个本期关键任务必须有实际浏览器结果"
         }
       ]
@@ -383,7 +383,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "失败、恢复、数据/外部影响和回退责任是否清楚"
         }
       ]
@@ -713,7 +713,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "审查者仍须核对AC含义与测试断言"
         }
       ]
@@ -755,7 +755,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "每项必需AC的所有声明测试均须实际通过"
         }
       ]
@@ -869,7 +869,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "人工AC仍保留在唯一PRD中"
         }
       ]
@@ -887,7 +887,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "业务场景及结果是否由对应角色核对"
         }
       ]
@@ -905,7 +905,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "确认绑定了哪些内容版本和范围"
         }
       ]
@@ -923,7 +923,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "模型审查不能代签"
         }
       ]
@@ -1139,7 +1139,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "效果指标、数据、观察期和Owner是否落实，未达标后做什么"
         }
       ]
@@ -1157,7 +1157,7 @@
         {
           "kind": "local_method",
           "path": "skills/project-docs-lifecycle/references/quality-and-trace.md",
-          "sha256": "4125b9a09a6c0258aacb2b1e657bea2b560bbacb15d062a11cf3e7903f1976c8",
+          "sha256": "f2dcc96cd23cfb5f3c9c3919359b99a65bed683a904efc532fdcf81a46d611f1",
           "quote": "不能宣称效果已达成或重跑已完成部署"
         }
       ]

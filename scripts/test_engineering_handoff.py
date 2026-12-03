@@ -107,6 +107,7 @@ class EngineeringHandoffTests(unittest.TestCase):
         if not provider:
             self.skipTest('native integration requires PROJECT_DOCS_CONVERGE_TEST_ROOT')
         from product_handoff import prepare, prepare_iteration, adopt
+        from test_product_handoff import freeze_native_verifiers
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
             delivery = root / 'delivery'
@@ -127,10 +128,11 @@ class EngineeringHandoffTests(unittest.TestCase):
                             '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null',
                             'commit', '-qm', 'baseline'], cwd=project, check=True)
             native = Path(provider) / 'scripts/work_item.py'
+            argv = [sys.executable, '-m', 'unittest', 'discover', '-s', 'tests']
             def verify(handoff):
                 result = subprocess.run([sys.executable, str(native), 'verify', '--state', handoff['native_result']['path'],
                     '--workspace', str(project), '--baseline', handoff['baseline'], '--argv-json',
-                    json.dumps([sys.executable, '-m', 'unittest', 'discover', '-s', 'tests'])],
+                    json.dumps(argv)],
                     capture_output=True, text=True, timeout=30)
                 return result.returncode, json.loads(result.stdout)
             def complete(handoff, receipt):
@@ -142,17 +144,21 @@ class EngineeringHandoffTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
             v1 = delivery / 'v1'
             first = adopt(prepare(v1 / 'prd.md', provider, project, 'REQ-total', root / 'state', attachments=attachments(v1)))
+            freeze_native_verifiers(provider, first, dict.fromkeys(first['acceptance'], argv), root)
             code, green = verify(first)
             self.assertEqual(code, 0, green)
             complete(first, green['receipt'])
             old = Path(first['native_result']['path'])
-            archive = old.parent / 'completed' / old.name
+            archives = list((old.parent / 'completed').glob('*.json'))
+            self.assertEqual(len(archives), 1)
+            archive = archives[0]
             frozen = archive.read_bytes()
             v2 = delivery / 'v2'
             current = prepare(v2 / 'prd.md', provider, project, 'REQ-total.iter-2', root / 'state', attachments=attachments(v2))
             request = prepare_iteration(first, current, plan_revision(first['input_snapshot'], current['input_snapshot']))
             second = adopt(request)
             self.assertEqual(adopt(request)['native_result']['status'], 'resumed')
+            freeze_native_verifiers(provider, second, dict.fromkeys(second['acceptance'], argv), root)
             case.write_text(case.read_text() + ' def test_negative(self):\n  with self.assertRaises(ValueError): total([-1])\n')
             code, red = verify(second)
             self.assertEqual(code, 2, red)

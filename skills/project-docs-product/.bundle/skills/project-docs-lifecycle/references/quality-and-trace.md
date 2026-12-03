@@ -67,7 +67,9 @@ python3 <集合>/scripts/lifecycle_quality.py checkpoint --root <资料目录> -
 python3 <集合>/scripts/lifecycle_quality.py checkpoint --root <资料目录> --contract quality.json --target L3:prd.md --inputs inputs.json --expected-inputs <冻结fingerprint>
 ```
 
-同一阶段的多个产物重复传 `--target`；目标集合必须与所选阶段的实际审查对象一致。L3目标须对应冻结的正式PRD或其追踪文件。调用方必须明确选择冻结inputs+expected-inputs，或确无正式项目输入时的--no-project-inputs；不能根据待审coverage自动省略输入策略。无项目输入不等于工具认证项目没有其他规则，调用方仍负责原始来源反查；当前产物声明project-checks或coverage出现项目项时拒绝无输入策略。项目索引按Product的[修订约定](../../project-docs-product/references/revision.md)存入唯一主文或追踪的project-checks块，随原输入快照冻结。即使当前coverage删掉整条项目检查，也会按冻结集合报告遗漏。新字段不自动把旧质量报告升级为新任务通过。
+同一阶段的多个产物重复传 `--target`；目标集合必须与所选阶段的实际审查对象一致。L3 目标须对应冻结的正式 PRD、追踪文件或完整 Bundle 清单声明的角色稿。调用方必须明确选择冻结inputs+expected-inputs，或确无正式项目输入时的--no-project-inputs；不能根据待审coverage自动省略输入策略。无项目输入不等于工具认证项目没有其他规则，调用方仍负责原始来源反查；当前产物声明project-checks或coverage出现项目项时拒绝无输入策略。项目索引按Product的[修订约定](../../project-docs-product/references/revision.md)存入唯一主文或追踪的project-checks块，随原输入快照冻结。即使当前coverage删掉整条项目检查，也会按冻结集合报告遗漏。新字段不自动把旧质量报告升级为新任务通过。
+
+角色 PRD 的 L3 检查点使用完整 Product Bundle 冻结输入。父级追踪基线和清单声明的每份角色稿均可作为检查目标。带冻结输入的 `tested` 和 `transfer` 交接沿用同一 L3 目标范围。随包冻结的辅助资料可作为证据引用。L3 的角色标记和需求编码按解析后的 UTF-8 Markdown 文头识别。L3 产物或冻结输入在文头声明需求编码时，质量记录的 `subject_ref` 须使用该编码。
 
 Converge托管任务将这条完整命令及本次目标写入已有verification，由现有执行器采集并核对真实回执；只看到quality.ready或一次旧接口成功不足以满足本次检查。Project Docs不新增控制器、工作项库或后台循环。独立文档任务可直接运行并保存证据，不强制安装Converge；没有运行只报告实际内容复核。handoff的transfer仍只证明资料可转交，不能替代本检查点。
 
@@ -159,6 +161,8 @@ trace/execution如提供必须成对。对正式PRD，自动trace可以只覆盖
 已确认 PRD 在无自动化回执、无显式冻结快照的严格人工转交中，主文的普通 HTTP(S) Markdown 参考链接可离线保留。SRC 声明中的来源、嵌入资源和项目规则证据依然按本地资料核验。
 
 拆分主文和追踪文件时，使用现有冻结输入，传入 `--inputs <包内快照路径> --expected-inputs <发送方已冻结的原指纹>`。包可复制到新目录，保持包内相对目录结构、文件字节及原快照。接收端按相对路径用包内文件重建核验范围，核对原快照、文件摘要及引用闭包。发送端原路径无需可访问。改动后的包应由发送方重新冻结并传递新指纹。
+
+正式输入在文头声明需求编码时，`tested` 和 `transfer` 交接包、Lifecycle 记录、质量报告与测试追踪使用该编码作为 `subject_ref`。角色组交接包的 `prd` 指向追踪基线，`--inputs` 传入完整 Bundle 冻结快照。旧稿可沿用原有身份约定。
 
 | 用途 | 检查与ready的含义 | 不表示什么 |
 |---|---|---|

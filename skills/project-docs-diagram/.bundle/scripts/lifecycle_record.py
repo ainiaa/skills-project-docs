@@ -5,8 +5,10 @@
 import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from glob import escape
 from fractions import Fraction
+from functools import cache
+from glob import escape
+from graphlib import CycleError, TopologicalSorter
 import json
 import os
 import re
@@ -20,7 +22,11 @@ SYMMETRIC_RELATIONS = ('conflicts_with', 'relates_to')
 
 
 def _same_json(left, right):
-    return json.dumps(left, sort_keys=True) == json.dumps(right, sort_keys=True)
+    return _canonical_json(left) == _canonical_json(right)
+
+
+def _canonical_json(value):
+    return json.dumps(value, sort_keys=True)
 
 
 def _observation_time(value):
@@ -45,6 +51,21 @@ def _observation_time(value):
             offset = -offset
     return (parsed.toordinal() * 86400 + parsed.hour * 3600 + parsed.minute * 60 + parsed.second
             + fraction - offset)
+
+
+def _observation_key(node_id, evidence, observation_time):
+    return (node_id, evidence['kind'], evidence['source'], evidence['actor'],
+            observation_time(evidence['at']))
+
+
+def _dependency_sorter(dependencies):
+    sorter = TopologicalSorter(dependencies)
+    try:
+        sorter.prepare()
+    except CycleError:
+        # Nodes outside the cycle can still contribute their review status.
+        return sorter, True
+    return sorter, False
 
 
 def validate_relations(data):
@@ -89,20 +110,18 @@ def validate_relations(data):
                         stale.append(edge)
                     if kind == 'depends_on':
                         dependencies[source].add(target)
-    pending = set(nodes)
-    while pending:
-        ready = {key for key in pending if not dependencies[key].intersection(pending)}
-        if not ready:
-            errors.append('dependency cycle')
-            break
-        pending -= ready
+    _, has_cycle = _dependency_sorter(dependencies)
+    if has_cycle:
+        errors.append('dependency cycle')
     return dict(valid=not errors, errors=errors, edges=sorted(edges,key=lambda e:(e['source'],e['type'],e['target'],e['version'])),
                 dangling=dangling, stale=stale)
 
 
-def check_record(data):
+def check_record(data, *, observation_time=None):
     errors, review = [], {}
     now = datetime.now(timezone.utc)
+    if observation_time is None:
+        observation_time = cache(_observation_time)
 
     def error(message):
         errors.append(message)
@@ -193,10 +212,21 @@ def check_record(data):
             text_fields(node, ("reason",), identity)
         text_fields(node, tuple(key for key in ("build", "environment", "scope") if key in node), identity)
         valid_evidence = False
+        observed = {}
+        has_conflict = False
         for evidence in items(node.get("evidence"), f"{identity}.evidence"):
             if not text_fields(evidence, ("kind", "source", "actor", "at", "result"), f"{identity}.evidence"):
                 continue
-            timestamp(evidence.get("at"), f"{identity}.evidence.at")
+            if (timestamp(evidence.get("at"), f"{identity}.evidence.at") is not None
+                    and all(isinstance(evidence.get(key), str) for key in ('kind', 'source', 'actor'))):
+                try:
+                    key = _observation_key(identity, evidence, observation_time)
+                except ValueError:
+                    error(f"{identity}.evidence.at: invalid observation timestamp")
+                else:
+                    previous = observed.setdefault(key, evidence)
+                    if previous is not evidence and not _same_json(previous, evidence):
+                        has_conflict = True
             if evidence.get("kind") not in ("planned", "reported", "executed", "confirmed"):
                 error(f"{identity}: unknown evidence kind")
             if evidence.get("result") not in ("passed", "failed", "blocked", "skipped", "unknown"):
@@ -226,6 +256,8 @@ def check_record(data):
                 review.setdefault(identity, []).append("evidence not current/passed")
         if node.get("status") == "completed" and not valid_evidence:
             review.setdefault(identity, []).append("completion lacks current executed/confirmed evidence")
+        if has_conflict:
+            review.setdefault(identity, []).append("conflicting observations")
 
     relations = validate_relations(data)
     errors.extend(relations['errors'])
@@ -246,17 +278,15 @@ def check_record(data):
                 review.setdefault(identity, []).append(f"dependency version changed: {ref['id']}")
             if node.get("status") == "completed" and target.get("status") != "completed":
                 review.setdefault(identity, []).append(f"dependency incomplete: {ref['id']}")
-    # Iterative topological walk avoids recursion limits on long handoff chains.
-    pending = set(nodes)
-    while pending:
-        ready = {identity for identity in pending if not pending.intersection(dependencies[identity])}
-        if not ready:
-            error("dependency cycle")
-            break
-        for identity in sorted(ready):
+    sorter, has_cycle = _dependency_sorter(dependencies)
+    while sorter.is_active():
+        ready = sorter.get_ready()
+        for identity in ready:
             if any(target in review for target in dependencies[identity]):
                 review.setdefault(identity, []).append("upstream needs review")
-        pending -= ready
+        sorter.done(*ready)
+    if has_cycle:
+        error("dependency cycle")
     # Context binding review is local; only dependency/evidence review propagates.
     for edge in relations['stale']:
         if edge['type'] != 'depends_on':
@@ -285,8 +315,17 @@ def check_record(data):
             "branches": statuses, "verification": "local_consistency_only"}
 
 
+def _cleanup_or_warn(operation, warnings):
+    try:
+        operation()
+    except OSError as error:
+        if warnings is None:
+            raise
+        warnings.append(str(error))
+
+
 @contextmanager
-def _record_lock(path):
+def _record_lock(path, cleanup_warnings=None):
     lock = path.with_name(path.name + ".lock")
     if os.name != 'posix':
         descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
@@ -294,7 +333,7 @@ def _record_lock(path):
         try:
             yield
         finally:
-            lock.unlink()
+            _cleanup_or_warn(lock.unlink, cleanup_warnings)
         return
     import fcntl
     descriptor = os.open(path.with_name(f'.{path.name}.writer.lock'), os.O_CREAT | os.O_RDWR, 0o600)
@@ -324,18 +363,20 @@ def _record_lock(path):
     finally:
         try:
             if acquired:
-                lock.unlink()
+                _cleanup_or_warn(lock.unlink, cleanup_warnings)
             if marker is not None:
-                marker.unlink(missing_ok=True)
+                _cleanup_or_warn(lambda: marker.unlink(missing_ok=True), cleanup_warnings)
         finally:
-            os.close(descriptor)
+            _cleanup_or_warn(lambda: os.close(descriptor), cleanup_warnings)
 
 
 def update_record(path, candidate, expected_revision):
     """Single local writer, CAS revision and immutable previous snapshot."""
     path = Path(path).resolve(strict=True)
-    with _record_lock(path):
+    warnings = []
+    with _record_lock(path, warnings):
         _update_record_locked(path, candidate, expected_revision)
+    return warnings
 
 
 def _update_record_locked(path, candidate, expected_revision):
@@ -343,7 +384,9 @@ def _update_record_locked(path, candidate, expected_revision):
     try:
         current_bytes = path.read_bytes()
         current = json.loads(current_bytes)
-        if not check_record(current)["valid"] or not check_record(candidate)["valid"]:
+        observation_time = cache(_observation_time)
+        if (not check_record(current, observation_time=observation_time)["valid"]
+                or not check_record(candidate, observation_time=observation_time)["valid"]):
             raise ValueError("invalid current or candidate record")
         if type(expected_revision) is not int or current["revision"] != expected_revision:
             raise ValueError("record revision conflict")
@@ -357,34 +400,40 @@ def _update_record_locked(path, candidate, expected_revision):
             if not previous_ids <= candidate_ids:
                 raise ValueError(f"cannot remove {collection}; retain cancelled/not_applicable records with reasons")
         previous = {node["id"]: node for node in current["artifacts"]}
-        predecessors = [current]
+        known_evidence = {}
+
+        def index_evidence(record):
+            for node in record['artifacts']:
+                for evidence in node['evidence']:
+                    key = _observation_key(node['id'], evidence, observation_time)
+                    known_evidence.setdefault(key, set()).add(_canonical_json(evidence))
+
+        index_evidence(current)
         prefix = path.name + '.rev-'
         for snapshot in path.parent.glob(escape(prefix) + '*.json'):
             number = snapshot.name[len(prefix):-5]
             if not number.isdecimal() or not 0 < int(number) < current['revision']:
                 continue
             historical = json.loads(snapshot.read_text())
-            if (not check_record(historical)['valid'] or historical['revision'] != int(number)
+            if (not check_record(historical, observation_time=observation_time)['valid'] or historical['revision'] != int(number)
                     or any(historical[key] != current[key] for key in ('project_ref', 'subject_ref'))):
                 raise ValueError(f'invalid historical record: {snapshot.name}')
-            predecessors.append(historical)
-        known_evidence = {}
-        for predecessor in predecessors:
-            for node in predecessor['artifacts']:
-                known_evidence.setdefault(node['id'], []).extend(node['evidence'])
+            index_evidence(historical)
         for node in candidate["artifacts"]:
             old = previous.get(node["id"])
-            if old:
-                if node['version'] == old['version'] and any(
-                        not any(_same_json(prior, evidence) for evidence in node['evidence'])
-                        for prior in old['evidence']):
+            evidence_payloads = [(evidence, _canonical_json(evidence)) for evidence in node['evidence']]
+            if old and node['version'] == old['version']:
+                current_payloads = {payload for _, payload in evidence_payloads}
+                if any(_canonical_json(prior) not in current_payloads for prior in old['evidence']):
                     raise ValueError(f"same-version evidence cannot be rewritten or removed: {node['id']}")
-            for evidence in node['evidence']:
-                for prior in known_evidence.get(node['id'], []):
-                    if (all(evidence[key] == prior[key] for key in ('kind', 'source', 'actor'))
-                            and _observation_time(evidence['at']) == _observation_time(prior['at'])
-                            and not _same_json(evidence, prior)):
-                        raise ValueError(f"existing observation cannot be rewritten or rebound: {node['id']}")
+            candidate_payloads = {}
+            for evidence, payload in evidence_payloads:
+                key = _observation_key(node['id'], evidence, observation_time)
+                if candidate_payloads.setdefault(key, payload) != payload:
+                    raise ValueError(f"candidate contains conflicting observations: {node['id']}")
+                prior_payloads = known_evidence.get(key)
+                if prior_payloads is not None and prior_payloads != {payload}:
+                    raise ValueError(f"existing observation cannot be rewritten or rebound: {node['id']}")
             observations = ("status", "evidence", "owner", "reason", "recovery")
             content = {key: value for key, value in node.items() if key not in observations}
             old_content = {key: value for key, value in (old or {}).items() if key not in observations}
@@ -413,6 +462,7 @@ def _update_record_locked(path, candidate, expected_revision):
             output.flush()
             os.fsync(output.fileno())
         os.replace(temporary, path)
+        temporary = None
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
@@ -425,15 +475,22 @@ def main():
     parser.add_argument("--candidate", type=Path, help="replace an existing record under an exclusive local lock")
     args = parser.parse_args()
     try:
+        warnings = []
         if args.candidate:
             if args.expected_revision is None:
                 raise ValueError("--candidate requires --expected-revision")
-            update_record(args.record, json.loads(args.candidate.read_text(encoding="utf-8")), args.expected_revision)
-        data = json.loads(args.record.read_text(encoding="utf-8"))
+            data = json.loads(args.candidate.read_text(encoding="utf-8"))
+            warnings = update_record(args.record, data, args.expected_revision)
+        else:
+            data = json.loads(args.record.read_text(encoding="utf-8"))
         if not args.candidate and args.expected_revision is not None and data.get("revision") != args.expected_revision:
             raise ValueError("record revision conflict")
         result = check_record(data)
         result["updated"] = bool(args.candidate)
+        if args.candidate:
+            result["record_revision"] = data["revision"]
+        if warnings:
+            result["cleanup_warnings"] = warnings
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 0 if result["valid"] and not result["needs_review"] else 1
     except (OSError, ValueError, TypeError, AttributeError) as error:

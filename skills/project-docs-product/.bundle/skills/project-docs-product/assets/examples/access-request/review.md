@@ -15,6 +15,6 @@
 | 视觉 | 实际查看桌面开通中、失败重试及移动端截图，内容和主操作可辨识；不是跨浏览器验证 |
 | 独立模型内容复核 | 另一上下文只读审查；发现拒绝草稿串入第二条申请及成功后未移焦，两项均先补失败回归再修复，定向复核通过 |
 
-浏览器输出不随示例分发，执行 README 的命令后生成，可查看 [回执](evidence/browser.json)、[开通中](evidence/access-processing.png)、[失败重试](evidence/access-retry.png)和[移动端](evidence/access-mobile.png)。回执绑定 input.md、prd.md、prototype.html、journey.test.mjs；输入变化后须重验。8项检查覆盖15个AC的已定义模拟路径，未决边界不计为通过。
+执行 README 的命令生成浏览器输出。在 [回执](evidence/browser.json) 的 `screenshots` 字段查看开通中、失败重试和移动端的截图路径。回执绑定 input.md、prd.md、prototype.html、journey.test.mjs，输入变化后须重验。8 项检查覆盖 15 个 AC 的已定义模拟路径，未决边界不计为通过。
 
 本例由当前控制器按明确输入编写，不是新上下文盲测，不推导通用生成成功率。真人试读按用户要求暂不开展；生产身份/权限、真实并发和外部幂等、超时/冲突/旧尝试迟到结果、生产影响和联调均未验证。本次角色与计数只存在于本地内存，无网络调用或持久存储。

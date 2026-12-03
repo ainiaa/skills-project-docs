@@ -1,7 +1,8 @@
 {
   "name": "project-docs-skills-installer",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "private": true,
+  "config": {"skills_cli_version": "1.7.6"},
   "bin": {"project-docs-skills": "bin/project-docs.js"},
   "files": ["bin", "skills", "scripts/product_dependencies.py", "scripts/install_product_dependencies.py"]
 }

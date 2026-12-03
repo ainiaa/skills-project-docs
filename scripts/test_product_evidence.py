@@ -51,6 +51,24 @@ class ProductEvidenceTests(unittest.TestCase):
         self.assertFalse(result['tdd_verified'])
         self.assertEqual(result['coverage'], {'AC-001': ['tests.Case.test_ok']})
 
+    def test_mapping_accepts_an_older_projection_of_unchanged_frozen_inputs(self):
+        from product_inputs import _describe, _snapshot_base
+        from provider_test_evidence import check
+        from test_product_revision import ProductRevisionTests
+
+        fixture = ProductRevisionTests()
+        fixture.root = self.root
+        current = fixture.handoff_snapshot('r1', formatted=True)
+        old = _describe(_snapshot_base(current), legacy_markdown=True)
+        self.assertNotEqual(old['fingerprint'], current['fingerprint'])
+        prd = Path(old['prd'])
+        mapping = {'prd': {'path': str(prd), 'version': 'r1', 'sha256': hashlib.sha256(prd.read_bytes()).hexdigest()},
+                   'acceptance': {identifier: self.links['AC-001'] for identifier in old['acceptance']}, 'inputs': old}
+        with patch('provider_test_evidence.verify_receipt', return_value={'passed': 1}):
+            result = check(prd, mapping, self.upstream, self.project, 'HEAD')
+        self.assertTrue(result['ready'], result)
+        self.assertEqual(result['input_fingerprint'], old['fingerprint'])
+
     def test_attachment_mapping_requires_full_input_identity_and_cannot_relabel_old_bytes(self):
         from product_inputs import freeze_inputs
         from provider_test_evidence import check

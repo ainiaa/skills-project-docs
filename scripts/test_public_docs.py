@@ -12,6 +12,29 @@ CHINESE_DOCS = "https://github.com/ainiaa/skills-project-docs/blob/main/README.z
 
 
 class PublicDocsTests(unittest.TestCase):
+    def test_case_insensitive_publication_job_runs_all_focused_regressions(self):
+        workflow = (ROOT / ".github/workflows/product-acceptance.yml").read_text()
+        job = workflow.partition("\n  case-insensitive-publication:\n")[2]
+        self.assertTrue(job, "the workflow must include the case-insensitive publication job")
+        self.assertRegex(job, r"(?m)^    runs-on: macos-\d+$")
+        for name in ("test_api_publication_rejects_portable_path_conflicts_before_creating_outputs",
+                     "test_api_publication_keeps_a_valid_max_length_basename",
+                     "test_api_publication_locks_paths_to_the_same_physical_directory_once",
+                     "test_delivery_rejects_conflicting_detail_outputs_before_running_renderer"):
+            self.assertIn(name, job)
+        self.assertIn("case-insensitive filesystem", job)
+        self.assertIn("result.skipped", job)
+
+    def test_both_quick_starts_use_the_cli_version_verified_by_ci(self):
+        version = json.loads((ROOT / "package.json").read_text())["config"]["skills_cli_version"]
+        for name, heading in (("README.md", "Quick start"), ("README.zh-CN.md", "快速开始")):
+            with self.subTest(document=name):
+                quick_start = (ROOT / name).read_text().split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
+                self.assertIn(f"npx skills@{version} add ainiaa/skills-project-docs", quick_start)
+                self.assertIn(f"npx skills@{version} remove ", quick_start)
+                self.assertIn(f"npx skills@{version} update ", quick_start)
+                self.assertNotRegex(quick_start, r"npx skills (?:add|remove|update)\b")
+
     def test_distributed_suite_guides_do_not_publish_local_project_paths(self):
         for name in ('suite-acceptance.md', 'suite-release.md'):
             self.assertNotRegex((ROOT / 'docs' / name).read_text(), r'/Users/[^/\s]+/www/')
@@ -48,6 +71,40 @@ class PublicDocsTests(unittest.TestCase):
                                      guide.read_text())
                     self.assertIsNotNone(link)
                     self.assertEqual(link.group(1), CHINESE_DOCS)
+
+    def test_product_domain_references_are_available_from_all_distributed_guides(self):
+        source = ROOT / "skills/project-docs-product"
+        guides = [source / "SKILL.md", *(
+            ROOT / "skills" / bundle / ".bundle/skills/project-docs-product/GUIDE.md"
+            for bundle in ("project-docs", "project-docs-lifecycle", "project-docs-product")
+        )]
+        for guide in guides:
+            with self.subTest(guide=guide.relative_to(ROOT)):
+                entry = guide.read_text()
+                references = guide.parent / "references"
+                for target in ("domains/README.md", "reading-and-change.md", "prd-checklist.md", "prd-delivery.md"):
+                    self.assertIn(f"](references/{target}", entry)
+                    self.assertTrue((references / target).is_file(), target)
+                checklist = (references / "prd-checklist.md").read_text()
+                self.assertIn("](workflow.md#内容走读执行与评审留痕)", checklist)
+                self.assertIn("](../../project-docs-lifecycle/references/quality-and-trace.md#执行检查点)", checklist)
+                domains = references / "domains"
+                index = (domains / "README.md").read_text()
+                sections = dict(re.findall(r"(?ms)^## (已启用|待专业复核)\n(.*?)(?=^## |\Z)", index))
+                self.assertEqual(set(sections), {"已启用", "待专业复核"})
+                enabled = re.findall(r"\]\(([a-z0-9-]+\.md)\)", sections["已启用"])
+                pending = re.findall(r"\]\(([a-z0-9-]+\.md)\)", sections["待专业复核"])
+                self.assertLessEqual({"finance.md", "ecommerce.md", "supply-chain.md"}, set(enabled))
+                links = enabled + pending
+                self.assertCountEqual(links, [path.name for path in domains.glob("*.md")
+                                              if path.name != "README.md"])
+                for filename in links:
+                    document = (domains / filename).read_text()
+                    is_pending = bool(re.search(r"(?m)^> 状态：待专业复核$", document))
+                    self.assertEqual(is_pending, filename in pending, filename)
+                    if filename in {"finance.md", "ecommerce.md", "supply-chain.md"}:
+                        scope = document.split("## 适用范围\n", 1)[1].split("\n## ", 1)[0]
+                        self.assertIn("评审既有", scope, filename)
 
     def test_local_links_in_both_languages_and_showcase_resolve(self):
         documents = [ROOT / "README.md", ROOT / "README.en.md", ROOT / "README.zh-CN.md",

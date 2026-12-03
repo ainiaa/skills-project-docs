@@ -148,12 +148,14 @@ class ProductWorkflowTests(unittest.TestCase):
             return re.sub(r'<!--.*?-->', '', path.read_text(), flags=re.S)
         content = clean(PRODUCT / 'assets/prd-reader-template.md')
         self.assertNotRegex(content, r'(?m)^#{3,4} (?:FR|AC|SRC)-')
+        traceability = clean(PRODUCT / 'assets/prd-traceability-template.md')
+        self.assertNotIn('prd.md#关键验收场景', traceability)
         content += '\n[需求与验收追踪](prd-traceability.md)。\n'
         with tempfile.TemporaryDirectory() as directory:
             document = Path(directory) / 'prd.md'
             tracking = Path(directory) / 'prd-traceability.md'
             document.write_text(content)
-            tracking.write_text(clean(PRODUCT / 'assets/prd-traceability-template.md'))
+            tracking.write_text(traceability)
             result = subprocess.run([sys.executable, str(ROOT / 'scripts/validate_product_doc.py'),
                                      '--file', str(document), '--tracking', str(tracking)],
                                     text=True, capture_output=True)
@@ -190,11 +192,26 @@ class ProductWorkflowTests(unittest.TestCase):
         content = template.read_text()
         main = content.split('<details>', 1)[0]
         self.assertNotRegex(main, r'(?m)^#{2,4} (?:FR|AC|SRC|Q)[-0-9]')
-        for signal in ('页面与交互', '业务流程', '字段', '验收场景'):
+        for signal in ('页面与交互', '业务流程', '字段', '业务结果'):
             self.assertIn(signal, main)
+        self.assertNotRegex(main, r'(?m)^#{2,6}\s+.*(?:验收|测试用例)')
         guide = (PRODUCT / 'references/reading-and-change.md').read_text()
-        for signal in ('不等于不画交互图', '有页面变化', '跨系统或多分支', '折叠追踪附录', '实际查看'):
-            self.assertIn(signal, guide)
+        checklist = (PRODUCT / 'references/prd-checklist.md').read_text()
+        delivery = (PRODUCT / 'references/prd-delivery.md').read_text()
+        self.assertIn('页面布局或交互变化', guide)
+        self.assertIn('目标草图', guide)
+        self.assertIn('跨系统', guide)
+        self.assertIn('旧折叠追踪附录', delivery)
+        self.assertIn('实际查看', checklist)
+
+    def test_prd_post_draft_review_checks_logic_and_readability_outside_the_prd(self):
+        checklist = (PRODUCT / 'references/prd-checklist.md').read_text()
+        self.assertIn('### 逻辑准确性', checklist)
+        self.assertIn('### 行文顺畅性', checklist)
+        workflow = (PRODUCT / 'references/workflow.md').read_text()
+        self.assertIn('写完初稿后', workflow)
+        self.assertIn('prd-checklist.md#逻辑准确性', workflow)
+        self.assertIn('prd-checklist.md#行文顺畅性', workflow)
 
     def test_brownfield_authoring_reads_annotations_and_keeps_business_reading_first(self):
         skill = (PRODUCT / 'SKILL.md').read_text()
@@ -202,26 +219,29 @@ class ProductWorkflowTests(unittest.TestCase):
         guide = (PRODUCT / 'references/reading-and-change.md').read_text()
         for signal in ('评论', '回复', '读取完整性'):
             self.assertIn(signal, skill + workflow)
-        for signal in ('原编号', '不补零', '证据附录', '已明确规则', '--source-root'):
+        for signal in ('原编号', '不补零', '已明确规则'):
             self.assertIn(signal, guide)
+        delivery = (PRODUCT / 'references/prd-delivery.md').read_text()
+        for signal in ('证据附录', '--source-root'):
+            self.assertIn(signal, delivery)
         self.assertIn('技术待核实', workflow)
 
     def test_prd_review_routes_to_its_contract_instead_of_authoring_defaults(self):
         skill = (PRODUCT / 'SKILL.md').read_text()
-        guide = (PRODUCT / 'references/reading-and-change.md').read_text()
+        checklist = (PRODUCT / 'references/prd-checklist.md').read_text()
         self.assertIn('references/workflow.md#prd评审', skill)
-        self.assertIn('workflow.md#prd评审', guide)
+        self.assertIn('workflow.md#prd评审', checklist)
         workflow = (PRODUCT / 'references/workflow.md').read_text()
         self.assertIn('## PRD评审', workflow)
 
     def test_delivery_reply_prioritizes_decisions_and_links_detailed_evidence(self):
-        guide = (PRODUCT / "references/reading-and-change.md").read_text()
-        section = guide.split("## 正文与交付回复", 1)[1].split("\n## ", 1)[0]
+        guide = (PRODUCT / "references/prd-checklist.md").read_text()
+        section = next(line for line in guide.splitlines() if line.startswith("- [ ] **交付回复。**"))
         for signal in ("改了什么", "需要决定什么", "下一步", "完整命令", "证据链接", "简单整理或小修订"):
             self.assertIn(signal, section)
 
     def test_delivery_summary_reports_current_evidence_and_expired_results_separately(self):
-        guide = (PRODUCT / "references/reading-and-change.md").read_text()
+        guide = (PRODUCT / "references/prd-checklist.md").read_text()
         self.assertIn("## 交付验收汇总", guide)
         section = guide.split("## 交付验收汇总", 1)[1].split("\n## ", 1)[0]
         for signal in ("产品版本", "文档修订", "结构", "浏览器", "模型", "人工确认", "证据", "失效", "未验证"):
@@ -229,12 +249,13 @@ class ProductWorkflowTests(unittest.TestCase):
 
     def test_engineering_and_numeric_review_keep_evidence_separate_from_design(self):
         guide = (PRODUCT / "references/reading-and-change.md").read_text()
-        for heading, signals in (
-            ("## 研发速览（按需）", ("候选改动点", "接口", "定义处", "技术方案", "待核实")),
-            ("## 计算与修改联动核对", ("输入", "单位", "舍入", "边界", "派生", "FR/AC", "稳定编号")),
+        delivery = (PRODUCT / "references/prd-delivery.md").read_text()
+        for document, heading, signals in (
+            (delivery, "## 研发速览（按需）", ("候选改动点", "接口", "定义处", "技术方案", "待核实")),
+            (guide, "## 计算与修改联动核对", ("输入", "单位", "舍入", "边界", "派生", "FR/AC", "稳定编号")),
         ):
-            self.assertIn(heading, guide)
-            section = guide.split(heading, 1)[1].split("\n## ", 1)[0]
+            self.assertIn(heading, document)
+            section = document.split(heading, 1)[1].split("\n## ", 1)[0]
             for signal in signals:
                 self.assertIn(signal, section)
         template = (PRODUCT / "assets/prd-template.md").read_text()
@@ -245,11 +266,11 @@ class ProductWorkflowTests(unittest.TestCase):
 
     def test_authoring_contract_keeps_decisions_conditional_and_delivery_points_visible(self):
         guide = (PRODUCT / "references/reading-and-change.md").read_text()
-        self.assertIn("## 正文与交付回复", guide)
-        section = guide.split("## 正文与交付回复", 1)[1].split("\n## ", 1)[0]
-        for signal in ("决策摘要", "资料充分", "不重复确认", "独立证据文件", "用户要点", "FR/AC",
-                       "未覆盖", "不复制规则", "对话不可完整恢复"):
-            self.assertIn(signal, section)
+        checklist = (PRODUCT / "references/prd-checklist.md").read_text()
+        for signal in ("决策摘要", "资料充分", "不重复确认", "独立证据文件", "项目已提供的规范优先"):
+            self.assertIn(signal, guide)
+        for signal in ("用户要点", "FR/AC", "未覆盖", "不复制规则", "对话不可完整恢复"):
+            self.assertIn(signal, checklist)
         skill = (PRODUCT / "SKILL.md").read_text()
         self.assertIn("要点覆盖", skill)
         template = (PRODUCT / "assets/prd-template.md").read_text()
@@ -316,27 +337,55 @@ class ProductWorkflowTests(unittest.TestCase):
 
     def test_page_inventory_and_reader_decisions_are_explicit_without_forcing_more_files(self):
         guide = (PRODUCT / "references/reading-and-change.md").read_text()
-        for rule in ("必须能作出的判断", "页面清单", "入口", "去向", "HTML 文件数量", "数据条件"):
+        for rule in ("页面清单", "入口", "去向", "HTML 文件数量", "数据条件"):
             self.assertIn(rule, guide)
+        checklist = (PRODUCT / "references/prd-checklist.md").read_text()
+        for reader in ("业务人员", "研发人员", "测试人员"):
+            self.assertIn(reader, checklist)
         template = (PRODUCT / "assets/prd-template.md").read_text()
         self.assertIn("页面清单与跳转关系", template)
         prototype = (PRODUCT / "references/prototype.md").read_text()
         self.assertIn("不能用状态按钮替代", prototype)
 
-    def test_role_views_keep_a_single_authoritative_prd_and_conditional_detail(self):
+    def test_prd_routes_support_on_demand_role_documents_and_legacy_reading_views(self):
         template = (PRODUCT / "assets/prd-template.md").read_text()
         self.assertIn("业务摘要与阅读导航", template)
         reference = PRODUCT / "references/reading-and-change.md"
         self.assertTrue(reference.is_file(), "role reading contract is missing")
         guide = reference.read_text()
-        for rule in ("业务人员", "研发人员", "测试人员", "同一份正式 PRD", "FR/AC", "简单需求", "版本", "关键规则"):
+        for rule in ("同一份正式 PRD", "FR/AC", "简单需求", "版本", "已明确规则"):
             self.assertIn(rule, guide)
+        delivery = reference.with_name("prd-delivery.md").read_text()
+        role_contract = delivery.split("## 独立角色 PRD（按需）", 1)[1].split("\n## ", 1)[0]
+        for required in ("按项目规范取得需求编码", "逐角色只读本稿", "人工确认负责人", "implementationDifferences",
+                         "验收条件", "预期结果", "artifacts.rolePrds", "功能追踪角色", "按角色独立替换"):
+            self.assertIn(required, role_contract)
         skill = (PRODUCT / "SKILL.md").read_text()
         self.assertIn("references/reading-and-change.md", skill)
+        self.assertIn("references/prd-delivery.md#独立角色-prd按需", skill)
+        self.assertIn("references/prd-checklist.md", skill)
+        self.assertNotIn("artifacts.rolePrds", guide)
         # Keep the existing routing budget; the catalog introduction and language link are presentation.
         sections = skill.split("\n\n")
         routing = "\n\n".join(sections[:2] + sections[4:])
         self.assertLessEqual(len(routing.splitlines()), 35, "keep the entrypoint a small router")
+
+    def test_role_standards_are_independent(self):
+        references = PRODUCT / "references"
+        entry = (PRODUCT / "SKILL.md").read_text()
+        for filename, title in (("business-prd.md", "业务 PRD"),
+                                ("product-engineering-prd.md", "产研 PRD")):
+            with self.subTest(filename=filename):
+                standard = (references / filename).read_text()
+                self.assertIn(f"# {title} 规范", standard)
+                self.assertIn("## 必写章节", standard)
+                self.assertIn("## 按需章节", standard)
+                self.assertIn(f"references/{filename}", entry)
+        engineering = (references / "product-engineering-prd.md").read_text()
+        self.assertIn("核心功能与核心流程", engineering)
+        self.assertIn("## 配图条件", engineering)
+        for figure in ("流程图", "泳道图", "时序图"):
+            self.assertIn(figure, engineering)
 
     def test_brownfield_contract_distinguishes_unknown_impact_from_verified_none(self):
         guide = (PRODUCT / "references/reading-and-change.md").read_text()
@@ -365,7 +414,7 @@ class ProductWorkflowTests(unittest.TestCase):
 
     def test_prd_only_and_resume_never_expand_delivery_scope(self):
         guide = (PRODUCT / "references/reading-and-change.md").read_text()
-        self.assertIn("交付范围按授权，详见workflow.md", guide)
+        self.assertIn("原型按授权交付", guide)
         workflow = (PRODUCT / "references/workflow.md").read_text()
         for signal in ("仅写PRD", "暂停", "恢复只核实变化", "完整原型已授权", "不因先写PRD或局部修订缩减", "不因未来可能需要而追加"):
             self.assertIn(signal, workflow)
@@ -493,7 +542,7 @@ class ProductReviewTests(unittest.TestCase):
                 self.assertTrue(all(isinstance(question, str) and question for question in questions))
             self.assertEqual(report["semanticCheck"], "not_proven")
             self.assertEqual(report["review"]["humanConfirmation"], "not_proven")
-        guide = (PRODUCT / "references/reading-and-change.md").read_text()
+        guide = (PRODUCT / "references/prd-delivery.md").read_text()
         for signal in ("分角色交接评审", "阻塞", "技术设计"):
             self.assertIn(signal, guide)
         workflow = (PRODUCT / "references/workflow.md").read_text()
@@ -1017,7 +1066,8 @@ class ProductValidationTests(unittest.TestCase):
         document = self.directory / "prd.md"
         document.write_text(PRD)
         script = self.directory / "validate_product_doc.py"
-        script.write_text((ROOT / "scripts/validate_product_doc.py").read_text())
+        for filename in (script.name, "export_file_checks.py", "png_validation.py"):
+            (self.directory / filename).write_bytes((ROOT / "scripts" / filename).read_bytes())
         result = subprocess.run([sys.executable, "-S", str(script),
                                  "--file", str(document)], text=True, capture_output=True)
         self.assertEqual(result.returncode, 1)

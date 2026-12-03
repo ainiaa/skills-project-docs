@@ -3,11 +3,15 @@
 
 import argparse
 from collections import Counter
+from contextlib import ExitStack
+import hashlib
 import json
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -17,8 +21,11 @@ from architecture_landscape import check_landscape_geometry
 from architecture_renderers import render_archify, render_drawio, render_mermaid, render_plantuml
 from codegraph_context import load_codegraph
 from diagram_profiles import CAPABILITIES, render_view, validate_companion_views, validate_view
-from drawio_quality import check_drawio_quality
+from diagram_render_receipt import render_receipt
+from drawio_quality import check_drawio_quality, read_drawio_pages
 from engine_paths import find_engine, prepare_runtime
+from export_file_checks import check_export_readability, svg_export_valid
+from png_validation import png_file_valid
 from python_runtime import require_python
 
 EXPORT_FORMATS = {
@@ -27,6 +34,29 @@ EXPORT_FORMATS = {
     "drawio": ("svg", "png", "jpg", "pdf"),
     "archify": ("svg", "png", "jpg", "webp", "pdf", "webm"),
 }
+READ_CHECKED_EXPORTS = {"jpg", "pdf", "webp", "webm"}
+NATIVE_FILENAMES = {
+    "mermaid": "architecture.mmd",
+    "plantuml": "architecture.puml",
+    "drawio": "architecture.drawio",
+    "archify": "architecture.archify.json",
+}
+RENDER_FILENAMES = (*NATIVE_FILENAMES.values(), "architecture.archify.html",
+                    *(f"architecture.{kind}.render.json" for kind in EXPORT_FORMATS),
+                    *(f"architecture.{kind}.{fmt}" for kind, formats in EXPORT_FORMATS.items() for fmt in formats))
+ARCHIFY_PROVENANCE = "architecture.archify.delivery.json"
+RENDER_MANIFEST = Path(".architecture-render.json")
+RENDER_OUTPUTS = ("architecture.ir.json", ARCHIFY_PROVENANCE, *RENDER_FILENAMES, RENDER_MANIFEST.name)
+BUNDLE_MANIFEST = Path("manifest.json")
+
+
+def _digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _portable_path(path):
+    return Path(unicodedata.normalize("NFC", path.as_posix().casefold()))
 
 
 def _write(path, content):
@@ -36,7 +66,7 @@ def _write(path, content):
     temporary.replace(path)
 
 
-def _check_diagram(kind, executable, source, svg_target=None):
+def _check_diagram(kind, executable, source, svg_target=None, *, drawio_args=()):
     """Validate with the official engine; keep its SVG only when requested."""
     if svg_target:
         svg_target.unlink(missing_ok=True)
@@ -58,14 +88,14 @@ def _check_diagram(kind, executable, source, svg_target=None):
                         [executable, "-tsvg", "-o", directory, str(source)]]
             temporary = Path(directory) / (source.stem + ".svg")
         else:
-            commands = [[executable, "--export", "--format", "svg", "--output", str(temporary), str(source)]]
+            commands = [[executable, "--export", *drawio_args, "--format", "svg", "--output", str(temporary), str(source)]]
         try:
             for command in commands:
                 process = subprocess.run(command, text=True, capture_output=True, timeout=120)
                 if process.returncode:
                     return process.stderr.strip() or process.stdout.strip() or f"exit code {process.returncode}"
-            if ET.parse(temporary).getroot().tag != "{http://www.w3.org/2000/svg}svg":
-                return "renderer did not produce an SVG document"
+            if not svg_export_valid(temporary, require_namespace=True):
+                return "renderer did not produce an SVG document with drawable content"
             if svg_target:
                 temporary.replace(svg_target)
         except (OSError, ET.ParseError, subprocess.TimeoutExpired) as error:
@@ -73,33 +103,23 @@ def _check_diagram(kind, executable, source, svg_target=None):
     return None
 
 
-def _check_export(path, fmt):
+def _check_export(path, fmt, *, checks=None, expected_pages=None):
+    if fmt == "png":
+        return None if png_file_valid(path) else "renderer did not produce a valid PNG file"
     if fmt == "svg":
-        try:
-            return None if ET.parse(path).getroot().tag == "{http://www.w3.org/2000/svg}svg" else "invalid SVG root"
-        except ET.ParseError as error:
-            return str(error)
-    size = path.stat().st_size
-    with path.open("rb") as artifact:
-        head = artifact.read(24)
-        artifact.seek(max(0, size - 32))
-        tail = artifact.read()
-    if fmt == "png" and (size >= 24 and head.startswith(b"\x89PNG\r\n\x1a\n") and
-                         head[12:16] == b"IHDR" and int.from_bytes(head[16:20], "big") > 0 and
-                         int.from_bytes(head[20:24], "big") > 0):
-        return None
-    if fmt == "jpg" and size > 4 and head.startswith(b"\xff\xd8\xff") and tail.endswith(b"\xff\xd9"):
-        return None
-    if fmt == "pdf" and head.startswith(b"%PDF-") and b"%%EOF" in tail:
-        return None
-    if fmt == "webp" and size > 12 and head.startswith(b"RIFF") and head[8:12] == b"WEBP":
-        return None
-    if fmt == "webm" and size > 4 and head.startswith(b"\x1a\x45\xdf\xa3"):
-        return None
+        return None if svg_export_valid(path, require_namespace=True) else "invalid SVG or no drawable content"
+    if fmt in READ_CHECKED_EXPORTS:
+        receipt = check_export_readability(path, fmt)
+        if expected_pages is not None and receipt.get("pages", expected_pages) != expected_pages:
+            pages = receipt["pages"]
+            receipt.update(status="fail", problem=f"expected {expected_pages} PDF pages, read {pages}")
+        if checks is not None:
+            checks.update(receipt)
+        return receipt.get("problem")
     return f"renderer did not produce a valid {fmt.upper()} file"
 
 
-def _render_export(kind, executable, source, target, fmt):
+def _render_export(kind, executable, source, target, fmt, *, drawio_args=(), checks=None, expected_pages=None):
     """Render one official output into a temporary directory before publishing it."""
     target.unlink(missing_ok=True)
     with tempfile.TemporaryDirectory(dir=source.parent) as directory:
@@ -110,12 +130,12 @@ def _render_export(kind, executable, source, target, fmt):
             command = [executable, "--format", fmt, "--output-dir", directory, str(source)]
             temporary = Path(directory) / f"{source.stem}.{fmt}"
         else:
-            command = [executable, "--export", "--format", fmt, "--output", str(temporary), str(source)]
+            command = [executable, "--export", *drawio_args, "--format", fmt, "--output", str(temporary), str(source)]
         try:
             process = subprocess.run(command, text=True, capture_output=True, timeout=120)
             if process.returncode:
                 return process.stderr.strip() or process.stdout.strip() or f"exit code {process.returncode}"
-            error = _check_export(temporary, fmt)
+            error = _check_export(temporary, fmt, checks=checks, expected_pages=expected_pages)
             if error:
                 return error
             temporary.replace(target)
@@ -124,10 +144,139 @@ def _render_export(kind, executable, source, target, fmt):
     return None
 
 
+def _previous_bundle_files(output, inputs):
+    manifest = output / BUNDLE_MANIFEST
+    if not manifest.is_file() or manifest.is_symlink():
+        return {}
+    try:
+        previous = json.loads(manifest.read_text(encoding="utf-8"))
+        if previous["coverageCheck"] != "pass" or "overview" not in previous["views"]:
+            return {}
+        files = {BUNDLE_MANIFEST}
+        for name, view in previous["views"].items():
+            if name != "overview" and not name.startswith("details/"):
+                return {}
+            for filename in view["artifacts"]:
+                path = Path(filename)
+                if path.parent != Path(name) or ".." in path.parts or path.is_absolute():
+                    return {}
+                files.add(path)
+        if "inputs" in previous:
+            files.update(Path(name) for name in previous["inputs"])
+        else:
+            # Earlier manifests tracked rendered views but omitted their copied IR inputs.
+            overview = json.loads((output / "overview/architecture.ir.json").read_text(encoding="utf-8"))
+            files.add(Path(overview["coverage"]["inventoryFile"]))
+            for path, view in inputs.items():
+                if view and (output / path).is_file():
+                    saved = json.loads((output / view / "architecture.ir.json").read_text(encoding="utf-8"))
+                    if json.loads((output / path).read_text(encoding="utf-8")) == saved:
+                        files.add(path)
+        if any(path.is_absolute() or not path.parts or ".." in path.parts for path in files):
+            return {}
+        if "files" not in previous:
+            return dict.fromkeys(files)
+        digests = {Path(name): digest for name, digest in previous["files"].items()}
+        if (digests.keys() != files - {BUNDLE_MANIFEST}
+                or any(not isinstance(value, str) or not re.fullmatch(r"[a-f0-9]{64}", value)
+                       for value in digests.values())):
+            return {}
+        return {**digests, BUNDLE_MANIFEST: None}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
+
+
+def _record_render(stage, paths):
+    files = {path.as_posix(): _digest(stage / path) for path in sorted(paths)}
+    _write(stage / RENDER_MANIFEST, json.dumps({"schemaVersion": 1, "files": files}) + "\n")
+
+
+def _previous_render_files(output):
+    index = output / RENDER_MANIFEST
+    if index.is_symlink() or (index.exists() and not index.is_file()):
+        raise OSError(f"invalid architecture render inventory: {index}")
+    if not index.exists():
+        return {}
+    try:
+        data = json.loads(index.read_text(encoding="utf-8"))
+        files = data["files"]
+        if (type(data["schemaVersion"]) is not int or data["schemaVersion"] != 1 or not isinstance(files, dict)
+                or any(name not in RENDER_OUTPUTS or name == RENDER_MANIFEST.name or not isinstance(digest, str)
+                       or not re.fullmatch(r"[a-f0-9]{64}", digest) for name, digest in files.items())):
+            raise ValueError("invalid path or digest")
+        return {Path(name): digest for name, digest in files.items()}
+    except (KeyError, ValueError, TypeError) as error:
+        raise OSError(f"invalid architecture render inventory: {index}") from error
+
+
+def _publish_bundle(stage, output, inputs, verify_source=None, cleanup_warnings=None, *, single_view=False):
+    from lifecycle_record import _cleanup_or_warn, _record_lock
+    from render_native_diagram import _directory_state, _exchange_directories
+
+    with _record_lock(output.with_name(output.name + ".architecture-publish"), cleanup_warnings):
+        if output.is_symlink() or (output.exists() and not output.is_dir()):
+            raise OSError("architecture output must be an ordinary directory")
+        if not output.exists():
+            if verify_source is not None:
+                verify_source(stage)
+            stage.replace(output)
+            return
+        previous = _directory_state(output)
+        owned = _previous_render_files(output) if single_view else _previous_bundle_files(output, inputs)
+        desired = {path.relative_to(stage) for path in stage.rglob("*") if path.is_file()}
+        if single_view:
+            desired.remove(RENDER_MANIFEST)
+        new_owned = desired.copy()
+        scratch = Path(tempfile.mkdtemp(prefix="architecture-recovery-", dir=output.parent))
+        staged = scratch / "previous"
+        cleanup = True
+        try:
+            shutil.copytree(output, staged, symlinks=True)
+            for path in sorted(owned.keys() | desired):
+                target = staged / path
+                if any(parent.is_symlink() for parent in target.parents if parent.is_relative_to(staged)):
+                    raise OSError(f"architecture output has a symlink at {path}")
+                if target.is_symlink() or (target.exists() and not target.is_file()):
+                    raise OSError(f"architecture output already contains an unowned entry at {path}")
+                if target.exists() and path not in owned:
+                    if single_view and _digest(target) == _digest(stage / path):
+                        new_owned.remove(path)
+                        continue
+                    raise OSError(f"architecture output already contains an unowned entry at {path}")
+                if target.exists() and path != BUNDLE_MANIFEST:
+                    before = _digest(target)
+                    if owned[path] is None and (path not in desired or before != _digest(stage / path)):
+                        raise OSError(f"cannot replace legacy artifact without a digest at {path}; use a new output directory")
+                    if owned[path] is not None and before != owned[path]:
+                        raise OSError(f"architecture artifact was modified since delivery: {path}")
+                target.unlink(missing_ok=True)
+                if path in desired:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    (stage / path).replace(target)
+            if single_view:
+                _record_render(staged, new_owned)
+            if verify_source is not None:
+                verify_source(staged)
+            if _directory_state(output) != previous:
+                raise OSError("architecture output changed during publication; retry after edits finish")
+            _exchange_directories(staged, output)
+            cleanup = False
+            try:
+                if _directory_state(staged) != previous:
+                    raise OSError("old output changed during the exchange")
+            except OSError as error:
+                raise OSError(f"{error}; recover edits from {staged}") from error
+            cleanup = True
+        finally:
+            if cleanup:
+                _cleanup_or_warn(lambda: shutil.rmtree(scratch), cleanup_warnings)
+
+
 def _deliver_bundle(args, root, ir, detail_paths):
     """Render the overview and all declared details before publishing a bundle."""
+    from lifecycle_record import _cleanup_or_warn
+
     output = args.output.resolve()
-    output.parent.mkdir(parents=True, exist_ok=True)
     source_ir = args.ir.resolve()
     base = source_ir.parent
     detail_paths = set(detail_paths)
@@ -139,19 +288,78 @@ def _deliver_bundle(args, root, ir, detail_paths):
         name = "details/" + relative.with_suffix("").as_posix()
         views.append((name, path,
                       json.loads(path.read_text(encoding="utf-8"))))
-    with tempfile.TemporaryDirectory(prefix="architecture-delivery-", dir=output.parent) as directory:
-        stage = Path(directory) / "bundle"
+    inventory = (base / ir["coverage"]["inventoryFile"]).resolve()
+    inputs = {path.relative_to(base): name for name, path, _ in views}
+    inputs[inventory.relative_to(base)] = None
+    if (args.output.is_symlink() or root.is_relative_to(output)
+            or any((base / path).is_relative_to(output) for path in inputs)):
+        print(json.dumps({"valid": False, "problems": ["architecture output overlaps source or input files"]}))
+        return 1
+    generated = [BUNDLE_MANIFEST, *(Path(name) / filename for name, _, _ in views
+                                    for filename in RENDER_OUTPUTS)]
+    generated.extend(path.with_name(path.name + ".tmp") for path in tuple(generated))
+    portable_outputs = Counter(_portable_path(path) for path in generated)
+    output_conflicts = sorted(path.as_posix() for path, count in portable_outputs.items()
+                              if count > 1 or any(parent in portable_outputs for parent in path.parents))
+    if output_conflicts:
+        print(json.dumps({"valid": False, "problems": [f"architecture view output conflict: {name}" for name in output_conflicts]},
+                         ensure_ascii=False))
+        return 1
+    portable_inputs = {path: _portable_path(path) for path in inputs}
+    counts = Counter(portable_inputs.values())
+    conflicts = sorted(path.as_posix() for path, portable in portable_inputs.items() if
+                       counts[portable] > 1 or any(portable.is_relative_to(target) or target.is_relative_to(portable)
+                                                  for target in portable_outputs))
+    if conflicts:
+        print(json.dumps({"valid": False, "problems": [f"architecture input conflicts with generated output: {name}"
+                                                       for name in conflicts]}, ensure_ascii=False))
+        return 1
+
+    def verify_source(bundle):
+        problems = []
+        for name, path, expected in views:
+            frozen_path = bundle / path.relative_to(base)
+            try:
+                view = json.loads(frozen_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise OSError(f"cannot recheck frozen architecture view {name}: {error}") from error
+            if view != expected:
+                raise OSError(f"frozen architecture view changed before publication: {name}")
+            problems.extend(validate_view(view, root))
+            if name == "overview":
+                state, inventory_problems, _ = validate_candidate_coverage(view, root, frozen_path)
+                if state != "pass":
+                    problems.extend(inventory_problems or ["coverage no longer passes"])
+        if problems:
+            raise OSError("architecture source changed before publication: " + "; ".join(problems))
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    cleanup_warnings = []
+    with ExitStack() as cleanup:
+        directory = tempfile.TemporaryDirectory(prefix="architecture-delivery-", dir=output.parent)
+        cleanup.callback(_cleanup_or_warn, directory.cleanup, cleanup_warnings)
+        stage = Path(directory.name) / "bundle"
         stage.mkdir()
-        source_files = {source_ir, base / ir["coverage"]["inventoryFile"], *detail_paths}
-        for source_file in source_files:
-            target = stage / source_file.relative_to(base)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(source_file, target)
+        try:
+            for path in inputs:
+                target = stage / path
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(base / path, target)
+            for _, view_path, view in views:
+                if json.loads((stage / view_path.relative_to(base)).read_text(encoding="utf-8")) != view:
+                    raise ValueError(f"architecture input changed before it was frozen: {view_path.name}")
+        except (OSError, ValueError) as error:
+            print(json.dumps({"valid": False, "problems": [f"cannot freeze architecture inputs: {error}"]},
+                             ensure_ascii=False))
+            return 1
         reports = {}
         for name, view_path, view in views:
+            frozen_view = stage / view_path.relative_to(base)
             command = [sys.executable, str(Path(__file__).resolve()), "render",
-                       "--source", str(root), "--ir", str(view_path),
+                       "--source", str(root), "--ir", str(frozen_view),
                        "--output", str(stage / name)]
+            if args.render_receipt:
+                command.append("--render-receipt")
             for kind in args.format:
                 command.extend(("--format", kind))
             requested_exports = list(args.export_for or [f"{kind}:png" for kind in args.format])
@@ -171,6 +379,9 @@ def _deliver_bundle(args, root, ir, detail_paths):
                 print(json.dumps({"valid": False, "view": name, "problems": report.get("problems", [process.stderr])},
                                  ensure_ascii=False))
                 return 1
+            if _relocate_archify_receipt(stage / name, output / name, report.get("archifyReceipt")):
+                _record_render(stage / name, {Path(item).relative_to(stage / name) for item in report["artifacts"]
+                                               if Path(item).name != RENDER_MANIFEST.name})
             if view["profile"] == "architecture-landscape" and "drawio" in args.format:
                 geometry_problems = check_landscape_geometry(
                     (stage / name / "architecture.drawio").read_text(encoding="utf-8"))
@@ -183,26 +394,29 @@ def _deliver_bundle(args, root, ir, detail_paths):
                                            for item in report["artifacts"]]}
             if "drawioQuality" in report:
                 reports[name]["drawioQuality"] = report["drawioQuality"]
+            if "exportReadChecks" in report:
+                reports[name]["exportReadChecks"] = report["exportReadChecks"]
+            if "renderReceipts" in report:
+                reports[name]["renderReceipts"] = {kind: str(Path(path).relative_to(stage))
+                                                    for kind, path in report["renderReceipts"].items()}
         coverage_summary = _coverage_summary(ir)
-        _write(stage / "manifest.json", json.dumps({"coverageCheck": "pass", "geometryCheck": "pass",
+        file_digests = {path.relative_to(stage).as_posix(): _digest(path)
+                        for path in sorted(stage.rglob("*")) if path.is_file()}
+        _write(stage / BUNDLE_MANIFEST, json.dumps({"coverageCheck": "pass", "geometryCheck": "pass",
                                                    "coverageSummary": coverage_summary,
+                                                   "inputs": sorted(path.as_posix() for path in inputs),
+                                                   "files": file_digests,
                                                    "views": reports}, ensure_ascii=False, indent=2) + "\n")
-        backup = None
-        if output.exists():
-            backup = Path(tempfile.mkdtemp(prefix="architecture-old-", dir=output.parent))
-            backup.rmdir()
-            output.replace(backup)
         try:
-            stage.replace(output)
-        except OSError:
-            if backup is not None:
-                backup.replace(output)
-            raise
-        if backup is not None:
-            shutil.rmtree(backup)
-    print(json.dumps({"valid": True, "coverageCheck": "pass", "geometryCheck": "pass",
-                      "coverageSummary": coverage_summary,
-                      "views": reports, "output": str(output)}, ensure_ascii=False, indent=2))
+            _publish_bundle(stage, output, inputs, verify_source, cleanup_warnings)
+        except OSError as error:
+            print(json.dumps({"valid": False, "problems": [str(error)]}, ensure_ascii=False))
+            return 1
+    receipt = {"valid": True, "coverageCheck": "pass", "geometryCheck": "pass",
+               "coverageSummary": coverage_summary, "views": reports, "output": str(output)}
+    if cleanup_warnings:
+        receipt["cleanupWarnings"] = cleanup_warnings
+    print(json.dumps(receipt, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -213,6 +427,22 @@ def _coverage_summary(ir):
     return {"overview": counts["overview"], "detail": counts["detail"],
             "excluded": counts["excluded"], "manual": len(coverage.get("manualCandidates", [])),
             "scopePaths": ir.get("scope", {}).get("sourcePaths", [])}
+
+
+def _inspect_ir(ir, root, source, *, strict_coverage=False):
+    problems = validate_view(ir, root) if isinstance(ir, dict) and ir.get("version") == 2 else validate_architecture(ir, root)
+    coverage_check = "not_applicable"
+    detail_paths = []
+    if not problems and ir["version"] == 2:
+        coverage_check, coverage_problems = validate_companion_views(ir, root, source)
+        problems.extend(coverage_problems)
+        inventory_check, inventory_problems, detail_paths = validate_candidate_coverage(ir, root, source)
+        problems.extend(inventory_problems)
+        if inventory_check != "not_checked":
+            coverage_check = inventory_check
+        if strict_coverage and coverage_check != "pass":
+            problems.append("strict coverage requires a fresh candidate inventory and all decisions")
+    return problems, coverage_check, detail_paths
 
 
 def main(argv=None):
@@ -232,6 +462,7 @@ def main(argv=None):
                                  help="requested diagram format; repeat for multiple formats")
             command.add_argument("--svg-for", action="append", choices=("mermaid", "plantuml", "drawio"),
                                  help="also deliver SVG for this selected format; repeat if needed")
+            command.add_argument("--render-receipt", action="store_true", help="bind editable sources to rendered exports")
             command.add_argument("--export-for", action="append", metavar="ENGINE:FORMAT",
                                  help="repeat as needed: Mermaid/PlantUML svg,png,pdf; drawio svg,png,jpg,pdf; "
                                       "Archify svg,png,jpg,webp,webm,pdf")
@@ -265,6 +496,8 @@ def main(argv=None):
             exports[kind].add(fmt)
         for kind in svg_for:
             exports[kind].add("svg")
+        if args.command == "render" and args.render_receipt and not any(exports.values()):
+            parser.error("--render-receipt requires a requested export")
         for kind in ("archify", "mermaid", "plantuml", "drawio"):
             if getattr(args, f"{kind}_cli") and kind not in selected:
                 parser.error(f"--{kind}-cli requires --format {kind}")
@@ -299,18 +532,8 @@ def main(argv=None):
     except (OSError, ValueError) as error:
         print(json.dumps({"valid": False, "problems": [f"IR is unreadable: {error}"]}, ensure_ascii=False))
         return 1
-    problems = validate_view(ir, root) if isinstance(ir, dict) and ir.get("version") == 2 else validate_architecture(ir, root)
-    coverage_check = "not_applicable"
-    detail_paths = []
-    if not problems and ir["version"] == 2:
-        coverage_check, coverage_problems = validate_companion_views(ir, root, args.ir)
-        problems.extend(coverage_problems)
-        inventory_check, inventory_problems, detail_paths = validate_candidate_coverage(ir, root, args.ir)
-        problems.extend(inventory_problems)
-        if inventory_check != "not_checked":
-            coverage_check = inventory_check
-        if (args.command == "deliver" or getattr(args, "strict_coverage", False)) and coverage_check != "pass":
-            problems.append("strict coverage requires a fresh candidate inventory and all decisions")
+    problems, coverage_check, detail_paths = _inspect_ir(
+        ir, root, args.ir, strict_coverage=args.command == "deliver" or getattr(args, "strict_coverage", False))
     if problems:
         print(json.dumps({"valid": False, "problems": problems}, ensure_ascii=False, indent=2))
         return 1
@@ -337,42 +560,141 @@ def main(argv=None):
                 for kind in unsupported]}, ensure_ascii=False))
             return 1
 
-    output = args.output.resolve()
-    output.mkdir(parents=True, exist_ok=True)
+    return _render_and_publish(args, root, ir, selected, exports, coverage_check, detail_paths)
+
+
+def _render_inputs(root, source, ir, details):
+    inputs = {source.resolve(), *details}
+    coverage = ir.get("coverage", {})
+    if isinstance(coverage, dict) and isinstance(coverage.get("inventoryFile"), str):
+        inputs.add((source.parent / coverage["inventoryFile"]).resolve())
+    pending = [ir]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            if isinstance(value.get("path"), str) and "quote" in value:
+                inputs.add((root / value["path"]).resolve())
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    return inputs
+
+
+def _relocate_archify_receipt(stage, destination, receipt, *, stem="architecture"):
+    """Keep official content hashes while relocating the staged delivery pair."""
+    def relocate(receipt):
+        for key, filename in (("input", f"{stem}.archify.json"), ("output", f"{stem}.archify.html")):
+            if isinstance(receipt.get(key), str) and Path(receipt[key]).resolve() == stage / filename:
+                receipt[key] = str(destination / filename)
+
+    if isinstance(receipt, dict):
+        relocate(receipt)
+    provenance = stage / f"{stem}.archify.delivery.json"
+    if provenance.is_file():
+        recorded = json.loads(provenance.read_text(encoding="utf-8"))
+        if not isinstance(recorded, dict):
+            raise ValueError("invalid Archify delivery provenance")
+        relocate(recorded)
+        _write(provenance, json.dumps(recorded, ensure_ascii=False, indent=2) + "\n")
+        return provenance
+    return None
+
+
+def _render_and_publish(args, root, ir, selected, exports, coverage_check, details):
+    from lifecycle_record import _cleanup_or_warn
+
+    destination = args.output.resolve()
+    source = args.ir.resolve()
+    warnings = []
+
+    def check_inputs():
+        if args.output.is_symlink() or root.is_relative_to(destination):
+            raise OSError("architecture output overlaps source or is a symlink")
+        inputs = _render_inputs(root, source, ir, details)
+        names = {_portable_path(path) for path in inputs}
+
+        def identity(path):
+            data = path.stat()
+            return data.st_dev, data.st_ino
+
+        files = {identity(path) for path in inputs if path.is_file()}
+        for filename in RENDER_OUTPUTS:
+            target = destination / filename
+            if _portable_path(target) in names or target.is_file() and identity(target) in files:
+                raise OSError(f"architecture output overlaps an input: {target}")
+
+    def verify_source(_stage):
+        check_inputs()
+        if args.ir.resolve() != source or json.loads(source.read_text(encoding="utf-8")) != ir:
+            raise OSError("architecture IR changed before publication")
+        problems, _, _ = _inspect_ir(ir, root, args.ir, strict_coverage=getattr(args, "strict_coverage", False))
+        if problems:
+            raise OSError("architecture source changed before publication: " + "; ".join(problems))
+
+    try:
+        check_inputs()
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with ExitStack() as cleanup:
+            temporary = tempfile.TemporaryDirectory(prefix="architecture-render-", dir=destination.parent)
+            cleanup.callback(_cleanup_or_warn, temporary.cleanup, warnings)
+            stage = Path(temporary.name) / "view"
+            stage.mkdir()
+            result = _render_view(args, ir, selected, exports, coverage_check, stage)
+            if result["valid"]:
+                provenance = _relocate_archify_receipt(stage, destination, result.get("archifyReceipt"))
+                if provenance:
+                    result["artifacts"].append(str(provenance))
+                if args.render_receipt:
+                    bindings = {}
+                    for kind in selected:
+                        rendered = [stage / f"architecture.{kind}.{fmt}" for fmt in sorted(exports[kind])]
+                        if not rendered:
+                            continue
+                        editable = stage / NATIVE_FILENAMES[kind]
+                        pages = [page.id for page in read_drawio_pages(editable.read_bytes())] if kind == "drawio" else ["1"]
+                        binding = stage / f"architecture.{kind}.render.json"
+                        _write(binding, render_receipt(kind, editable, [(path, pages) for path in rendered]))
+                        result["artifacts"].append(str(binding))
+                        bindings[kind] = str(destination / binding.name)
+                    if bindings:
+                        result["renderReceipts"] = bindings
+                _record_render(stage, {Path(path).relative_to(stage) for path in result["artifacts"]})
+                result["artifacts"].append(str(stage / RENDER_MANIFEST))
+                if destination.exists() or destination.is_symlink():
+                    _publish_bundle(stage, destination, {}, verify_source, warnings, single_view=True)
+                else:
+                    # A freshly created view inside an outer bundle has no shared directory to lock.
+                    verify_source(stage)
+                    stage.rename(destination)
+                result["artifacts"] = [str(destination / Path(path).name) for path in result["artifacts"]]
+    except (OSError, ValueError) as error:
+        result = {"valid": False, "artifacts": [], "problems": [str(error)]}
+    if warnings:
+        result["cleanupWarnings"] = warnings
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0 if result["valid"] else 1
+
+
+def _render_view(args, ir, selected, exports, coverage_check, output):
     archify_specification = render_archify(ir) if "archify" in selected else None
     if archify_specification and "webm" in exports["archify"]:
         archify_specification["meta"]["animation"] = "trace"
     native = {
-        "mermaid": ("architecture.mmd", render_mermaid if ir["version"] == 1 else lambda value: render_view(value, "mermaid")),
-        "plantuml": ("architecture.puml", render_plantuml if ir["version"] == 1 else lambda value: render_view(value, "plantuml")),
-        "drawio": ("architecture.drawio", render_drawio if ir["version"] == 1 else lambda value: render_view(value, "drawio")),
-        "archify": ("architecture.archify.json", lambda value: json.dumps(
-            archify_specification, ensure_ascii=False, indent=2) + "\n"),
+        "mermaid": render_mermaid if ir["version"] == 1 else lambda value: render_view(value, "mermaid"),
+        "plantuml": render_plantuml if ir["version"] == 1 else lambda value: render_view(value, "plantuml"),
+        "drawio": render_drawio if ir["version"] == 1 else lambda value: render_view(value, "drawio"),
+        "archify": lambda value: json.dumps(archify_specification, ensure_ascii=False, indent=2) + "\n",
     }
     artifacts = {"architecture.ir.json": json.dumps(ir, ensure_ascii=False, indent=2) + "\n"}
     for kind in selected:
-        filename, renderer = native[kind]
-        artifacts[filename] = renderer(ir)
-    drawio_quality = check_drawio_quality(artifacts["architecture.drawio"]) if "drawio" in selected else None
+        artifacts[NATIVE_FILENAMES[kind]] = native[kind](ir)
+    drawio_quality = (check_drawio_quality(artifacts["architecture.drawio"], flow_layout=ir.get("profile") == "bpmn-process")
+                      if "drawio" in selected else None)
     if drawio_quality and drawio_quality["status"] == "fail":
-        print(json.dumps({"valid": False, "drawioQuality": drawio_quality,
-                          "problems": drawio_quality["problems"]}, ensure_ascii=False))
-        return 1
-    desired = set(artifacts)
-    desired.update(f"architecture.{kind}.{fmt}" for kind, formats in exports.items() for fmt in formats)
-    if "archify" in selected:
-        desired.add("architecture.archify.html")
-    known = ("architecture.mmd", "architecture.puml", "architecture.drawio",
-             "architecture.archify.json", "architecture.archify.html")
-    known += tuple(f"architecture.{kind}.{fmt}" for kind, formats in EXPORT_FORMATS.items() for fmt in formats)
-    for filename in known:
-        if filename not in desired:
-            (output / filename).unlink(missing_ok=True)
+        return {"valid": False, "artifacts": [], "drawioQuality": drawio_quality,
+                "problems": drawio_quality["problems"]}
     for filename, content in artifacts.items():
         _write(output / filename, content)
-    for kind, formats in exports.items():
-        for fmt in formats:
-            (output / f"architecture.{kind}.{fmt}").unlink(missing_ok=True)
     result = {"valid": True, "artifacts": [str(output / filename) for filename in artifacts],
               "archifyRendered": False, "rendererChecks": {}}
     if drawio_quality:
@@ -383,6 +705,7 @@ def main(argv=None):
         result["coverageCheck"] = coverage_check
     failures = []
     warnings = []
+    export_read_checks = {}
     if ir["version"] == 2 and ir["profile"].startswith("c4-") and "mermaid" in selected:
         warnings.append("Mermaid C4 syntax is experimental; inspect output and pin the Mermaid version")
     for kind, input_name in (("mermaid", "architecture.mmd"),
@@ -411,7 +734,10 @@ def main(argv=None):
                 if fmt == "svg" or fmt not in requested_formats:
                     continue
                 target = output / f"architecture.{kind}.{fmt}"
-                export_error = _render_export(kind, executable, output / input_name, target, fmt)
+                checks = export_read_checks.setdefault(target.name, {}) if fmt in READ_CHECKED_EXPORTS else None
+                page_count = 1 if kind == "drawio" and fmt == "pdf" else None
+                export_error = _render_export(kind, executable, output / input_name, target, fmt, checks=checks,
+                                              drawio_args=("--crop",) if page_count else (), expected_pages=page_count)
                 if export_error:
                     error = f"{fmt}: {export_error}"
                     break
@@ -463,7 +789,8 @@ def main(argv=None):
                             else:
                                 for fmt in requested_formats:
                                     temporary = Path(directory) / f"architecture.archify.{fmt}"
-                                    error = _check_export(temporary, fmt)
+                                    checks = export_read_checks.setdefault(temporary.name, {}) if fmt in READ_CHECKED_EXPORTS else None
+                                    error = _check_export(temporary, fmt, checks=checks)
                                     if error:
                                         failures.append(f"official Archify {fmt} export failed: {error}")
                                         break
@@ -484,10 +811,11 @@ def main(argv=None):
             failures.append(f"Archify CLI is unavailable: {args.archify_cli or 'archify'}")
     if warnings:
         result["warnings"] = warnings
+    if export_read_checks:
+        result["exportReadChecks"] = export_read_checks
     if failures:
-        result["problems"] = failures
-    print(json.dumps(result, ensure_ascii=False, indent=2))
-    return 1 if failures else 0
+        result.update(valid=False, artifacts=[], problems=failures)
+    return result
 
 
 if __name__ == "__main__":

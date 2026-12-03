@@ -353,7 +353,8 @@ def bulk_values(values: List[Field], document: ApiDocument) -> List[Tuple[str, s
             result.append((name, str(example).lower() if isinstance(example, bool) else str(example), value.required))
 
     for field in values:
-        visit(field, field.wire_name or field.name, set())
+        if field.location != "unresolved":
+            visit(field, field.wire_name or field.name, set())
     return result
 
 
@@ -455,9 +456,16 @@ def render_markdown(document: ApiDocument, base_url: str) -> str:
     return "\n".join(output)
 
 
+def unresolved_query_notes(endpoint: Endpoint) -> List[str]:
+    return [f"{field.name} ({field.type_name}) — {field.notes}"
+            for field in endpoint.parameters if field.location == "unresolved"]
+
+
 def _postman_item(endpoint: Endpoint, document: ApiDocument, base_url: str) -> dict:
     url = request_url(endpoint, document, base_url)
     request = {"method": endpoint.method, "header": [], "url": url}
+    if notes := unresolved_query_notes(endpoint):
+        request["description"] = "\n".join(notes)
     query = bulk_values([field for field in endpoint.parameters if field.location in {"", "query"}], document)
     form = bulk_values([field for field in endpoint.parameters if field.location in {"form", "file", "RequestPart"}], document)
     if query and not endpoint.request_body:
@@ -536,5 +544,6 @@ def render_curl(document: ApiDocument, base_url: str) -> str:
             elif endpoint.content_type == "application/x-www-form-urlencoded":
                 for name, value, _ in parameters:
                     command += ["--data-urlencode", shlex.quote(name + "=" + value)]
-        result.extend([*("# " + line for line in endpoint.notes.splitlines()), " ".join(command), ""])
+        notes = (endpoint.notes, *unresolved_query_notes(endpoint))
+        result.extend([*("# " + line for note in notes for line in note.splitlines()), " ".join(command), ""])
     return "\n".join(result)
