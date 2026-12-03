@@ -6,6 +6,7 @@ const path = require("node:path");
 const os = require("node:os");
 const crypto = require("node:crypto");
 const { spawn, spawnSync } = require("node:child_process");
+const { config: { skills_cli_version: skillsCliVersion } } = require("../package.json");
 
 const source = path.resolve(__dirname, "..");
 const dependencies = [["brainstorming", "obra/superpowers"], ["grilling", "mattpocock/skills"], ["domain-modeling", "mattpocock/skills"]];
@@ -122,7 +123,8 @@ async function main(args) {
   }
   function install(repo, name) {
     if (interrupted) throw new Error(`安装已中断: ${interrupted}`);
-    const options = ["--yes", "skills@latest", "add", repo, "--skill", name, "-a", agent, "--copy", "-y"];
+    const options = ["--yes", "--package", `skills@${skillsCliVersion}`, "--", "skills",
+      "add", repo, "--skill", name, "-a", agent, "--copy", "-y"];
     if (global) options.push("-g");
     return new Promise((resolve, reject) => {
       const child = spawn("npx", options, { stdio: "inherit", detached: process.platform !== "win32" });

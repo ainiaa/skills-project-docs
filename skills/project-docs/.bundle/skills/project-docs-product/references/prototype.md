@@ -66,7 +66,7 @@
 
 macOS 自动发现只从 Puppeteer 缓存或 PATH 寻找独立无界面运行时。启动前解析浏览器真实路径，拒绝桌面 `.app` 及指向它的软链接。显式或 Mermaid 配置指向桌面浏览器时，改用已有的 `chrome-headless-shell` 或在隔离 CI 验收。缺少可用运行时在回执中记为未验证，不启动应用。
 
-通用入口：`node <本集合>/scripts/product_browser.mjs --directory <交付目录> --test journey.test.mjs`。测试从该模块导入 `launchBrowser`、`openPage`、`capture`；通过 `openPage(browser, 'prototype.html', {width:390,height:844})` 打开本次成品，操作并断言后执行 `capture(page, 'mobile.png', {role:'审批人',scenario:'AC-001'})`。测试必须关闭 browser。入口将运行当次 Node 测试，拒绝零用例/跳过/页面错误/测试期间输入变更，在 `evidence/` 写日志、截图和 `browser.json`；旧输出不算本次结果。目录内只放本次交付物，`evidence/` 仅作输出；业务输入不能放进这个目录。
+通用入口：`node <本集合>/scripts/product_browser.mjs --directory <交付目录> --test journey.test.mjs`。测试从该模块导入 `launchBrowser`、`openPage`、`capture`；通过 `openPage(browser, 'prototype.html', {width:390,height:844})` 打开本次成品，操作并断言后执行 `capture(page, 'mobile.png', {role:'审批人',scenario:'AC-001'})`。测试必须关闭 browser。旅程脚本、它引用的本地模块和页面资源使用同一冻结副本。交付输入最多 4,096 个文件，单文件最多 8 MiB，合计最多 256 MiB。入口拒绝零用例、跳过、页面错误以及结束时与冻结副本不一致的交付输入。每次运行独立保存日志、截图和回执，位置由回执的 `evidenceDirectory` 指定。`evidence/browser.json` 指向最后完成的运行。交付索引的截图路径以所选回执为准。交付目录内只放本次交付物，`evidence/` 专用于输出。
 
 可选 `bundle.json` 只索引已有材料，不复制规则。格式为 `schemaVersion:1`、`version`、`artifacts`、`journeys`、`browser`：
 

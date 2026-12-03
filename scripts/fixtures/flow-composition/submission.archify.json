@@ -1,0 +1,213 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "Submission review",
+    "output": "submission.html",
+    "legend": {
+      "entries": {
+        "backend": {
+          "label": "Action"
+        },
+        "security": {
+          "label": "Decision"
+        }
+      }
+    },
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    {
+      "id": "intake",
+      "label": "Intake"
+    },
+    {
+      "id": "quick",
+      "label": "Quick path"
+    },
+    {
+      "id": "review",
+      "label": "Shared steps and outcomes"
+    },
+    {
+      "id": "outcomes",
+      "label": "Approval outcome"
+    },
+    {
+      "id": "detailed",
+      "label": "Detailed path"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "start",
+      "lane": "intake",
+      "col": 0,
+      "label": "Start",
+      "type": "backend"
+    },
+    {
+      "id": "read",
+      "lane": "review",
+      "col": 0,
+      "label": "Read submission",
+      "type": "backend"
+    },
+    {
+      "id": "ready",
+      "lane": "review",
+      "col": 1,
+      "label": "Data ready?",
+      "type": "security"
+    },
+    {
+      "id": "wait",
+      "lane": "intake",
+      "col": 1,
+      "label": "Wait for data",
+      "type": "backend"
+    },
+    {
+      "id": "select",
+      "lane": "review",
+      "col": 2,
+      "label": "Select review mode",
+      "type": "backend"
+    },
+    {
+      "id": "quick",
+      "lane": "quick",
+      "col": 3,
+      "label": "Quick review",
+      "type": "backend"
+    },
+    {
+      "id": "detailed",
+      "lane": "detailed",
+      "col": 3,
+      "label": "Detailed review",
+      "type": "backend"
+    },
+    {
+      "id": "unique",
+      "lane": "quick",
+      "col": 4,
+      "label": "Unique match?",
+      "type": "security"
+    },
+    {
+      "id": "compare",
+      "lane": "detailed",
+      "col": 4,
+      "label": "Matching result?",
+      "type": "security"
+    },
+    {
+      "id": "hold",
+      "lane": "review",
+      "col": 5,
+      "label": "Hold for review",
+      "type": "backend"
+    },
+    {
+      "id": "approved",
+      "lane": "outcomes",
+      "col": 4,
+      "label": "Approved",
+      "type": "backend"
+    },
+    {
+      "id": "partial",
+      "lane": "detailed",
+      "col": 5,
+      "label": "Partial match",
+      "type": "backend"
+    }
+  ],
+  "edges": [
+    {
+      "id": "start-read",
+      "from": "start",
+      "to": "read",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight"
+    },
+    {
+      "id": "read-ready",
+      "from": "read",
+      "to": "ready"
+    },
+    {
+      "id": "ready-select",
+      "from": "ready",
+      "to": "select",
+      "label": "Yes"
+    },
+    {
+      "id": "ready-wait",
+      "from": "ready",
+      "to": "wait",
+      "label": "No",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "straight"
+    },
+    {
+      "id": "select-quick",
+      "from": "select",
+      "to": "quick"
+    },
+    {
+      "id": "select-detailed",
+      "from": "select",
+      "to": "detailed"
+    },
+    {
+      "id": "quick-unique",
+      "from": "quick",
+      "to": "unique"
+    },
+    {
+      "id": "detailed-compare",
+      "from": "detailed",
+      "to": "compare"
+    },
+    {
+      "id": "unique-hold",
+      "from": "unique",
+      "to": "hold",
+      "label": "No unique match"
+    },
+    {
+      "id": "unique-approved",
+      "from": "unique",
+      "to": "approved",
+      "label": "Unique match",
+      "fromSide": "bottom",
+      "toSide": "top",
+      "route": "straight"
+    },
+    {
+      "id": "compare-hold",
+      "from": "compare",
+      "to": "hold",
+      "label": "No match or over"
+    },
+    {
+      "id": "compare-approved",
+      "from": "compare",
+      "to": "approved",
+      "label": "Full match",
+      "fromSide": "top",
+      "toSide": "bottom",
+      "route": "straight"
+    },
+    {
+      "id": "compare-partial",
+      "from": "compare",
+      "to": "partial",
+      "label": "Under target"
+    }
+  ]
+}

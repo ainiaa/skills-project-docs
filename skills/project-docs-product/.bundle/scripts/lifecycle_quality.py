@@ -203,7 +203,7 @@ def _check_details(entry, root, trace=None, execution=None, project_checks=None)
 
 def check_quality(value, root, stages=None, *, require_details=False, trace=None, execution=None,
                   project_inputs=None, expected_inputs=None, targets=None, independent_from=None, walkthrough=None,
-                  _manual_handoff=False):
+                  _manual_handoff=False, _handoff=False):
     result = {'valid': False, 'ready': False, 'errors': [], 'gaps': [],
               'verification': 'bound_content_review', 'business_authorization': False, 'details_ready': None}
     try:
@@ -213,13 +213,19 @@ def check_quality(value, root, stages=None, *, require_details=False, trace=None
         if independent_from is not None:
             _text(independent_from, 'producer identity')
             required_walkthrough.update(('source_coverage', 'counterexample'))
-        project_checks = None
+        project_checks, frozen_prds = None, set()
+        require_bound_l3 = targets is not None or _handoff
+        without_inputs = targets is not None and project_inputs is None
         _require((project_inputs is None) == (expected_inputs is None), 'project inputs and expected fingerprint must be paired')
         if project_inputs is not None:
-            from product_inputs import require_current_inputs
+            from product_inputs import (require_current_inputs, require_requirement_subject,
+                                        snapshot_prd_paths, snapshot_requirement_code)
             require_current_inputs(project_inputs, manual_handoff=_manual_handoff)
             _require(project_inputs['fingerprint'] == expected_inputs, 'caller project scope fingerprint differs')
+            require_requirement_subject(snapshot_requirement_code(project_inputs), value['subject_ref'])
             project_checks = project_inputs.get('project_checks', {})
+            if require_bound_l3:
+                frozen_prds = snapshot_prd_paths(project_inputs)
         _require(type(require_details) is bool, 'require_details must be boolean')
         _require((trace is None) == (execution is None), 'trace and execution must be paired')
         if trace is not None:
@@ -254,9 +260,23 @@ def check_quality(value, root, stages=None, *, require_details=False, trace=None
             stage = entry['stage']
             _reference(root, entry.get('artifact'))
             artifact_path = local_file(root, entry['artifact']['path'])
-            if targets is not None and project_inputs is not None and stage == 'L3':
-                _require(str(artifact_path) in (project_inputs['prd'], project_inputs['tracking']),
-                         'L3 artifact is not a frozen product input (PRD or tracking document)')
+            document_text = _review_text(artifact_path) if stage == 'L3' or without_inputs else ''
+            if stage == 'L3' and '>' in document_text:
+                from product_inputs import require_requirement_subject
+                from validate_product_doc import document_requirement_code, is_role_prd
+
+                clean, _ = _handoff_document(document_text)
+                require_requirement_subject(document_requirement_code(clean), value['subject_ref'])
+                _require(not require_bound_l3 or (project_inputs and project_inputs.get('bundle')) or not is_role_prd(clean),
+                         '角色 PRD 的 L3 检查点与交接需要冻结的 Product Bundle')
+            if without_inputs and 'project-checks' in document_text:
+                from validate_product_doc import project_check_blocks
+
+                _require(not project_check_blocks(document_text),
+                         'artifact declares project-checks; frozen project inputs are required')
+            if require_bound_l3 and project_inputs is not None and stage == 'L3':
+                _require(str(artifact_path) in frozen_prds,
+                         'L3 artifact is not a frozen product input (PRD, tracking, or declared role document)')
             _text(entry.get('reviewer'), 'reviewer')
             _require(entry.get('reviewer_kind') in ('model', 'human'), 'reviewer_kind must be model or human')
             _timestamp(entry.get('at'))
@@ -416,6 +436,15 @@ def check_trace(value, execution, root):
     return result
 
 
+def _review_text(path):
+    try:
+        return path.read_text(encoding='utf-8-sig')
+    except UnicodeDecodeError:
+        if path.suffix.lower() in ('.md', '.markdown'):
+            raise
+        return ''
+
+
 def _handoff_document(text):
     # Plain legacy handoffs can still be checked without the Markdown parser.
     if not any(marker in text for marker in ('>', '#', '[', '<')):
@@ -511,8 +540,10 @@ def _handoff_inputs(snapshot, expected, root, primary, files):
     _require(len({name for name, _ in frozen}) == len(frozen) and set(frozen) <= _handoff_inventory(root, files),
              'handoff inventory omits or differs from frozen product inputs')
     tracking = received(snapshot['tracking']) if snapshot['tracking'] else None
+    bundle = received(snapshot['bundle']['path']) if 'bundle' in snapshot else None
     local = freeze_inputs(primary, tracking=tracking,
-                          attachments={ref: received(path) for ref, path in snapshot['attachments'].items()})
+                          attachments={ref: received(path) for ref, path in snapshot['attachments'].items()},
+                          bundle=bundle)
     _require({(item['path'], item['sha256']) for item in local['files']} == set(frozen),
              'received resource closure differs from frozen product inputs')
     return local
@@ -545,14 +576,17 @@ def check_handoff(packet, root, purpose='tested', *, require_details=False,
         _require((project_inputs is None) == (expected_inputs is None),
                  'project inputs and expected fingerprint must be paired')
         manual_handoff = False
+        from product_inputs import require_requirement_subject, snapshot_requirement_code
         if project_inputs is not None:
             project_inputs = _handoff_inputs(project_inputs, expected_inputs, root, primary, files)
         else:
-            from validate_product_doc import field
+            from validate_product_doc import document_metadata, document_requirement_code, field, is_role_prd
 
             document, resources = _handoff_document(primary_text)
+            _require(not is_role_prd(document), '角色 PRD 组须使用 Product Bundle 校验完整交付物')
+            require_requirement_subject(document_requirement_code(document), packet['subject_ref'])
             if _structured_prd(document) and (
-                    has_tests or (require_details and field(document, '状态', quoted=True) == '已确认')):
+                    has_tests or (require_details and field(document_metadata(document), '状态', quoted=True) == '已确认')):
                 from product_inputs import freeze_inputs
                 manual_handoff = not has_tests
                 project_inputs = freeze_inputs(primary, manual_handoff=manual_handoff)
@@ -560,6 +594,8 @@ def check_handoff(packet, root, purpose='tested', *, require_details=False,
                          'handoff inventory omits or differs from frozen product inputs')
             else:
                 _check_local_inputs(root, primary, files, resources)
+        if project_inputs is not None:
+            require_requirement_subject(snapshot_requirement_code(project_inputs), packet['subject_ref'])
         from lifecycle_record import check_record
         state = loaded['record']
         record_check = check_record(state)
@@ -602,7 +638,7 @@ def check_handoff(packet, root, purpose='tested', *, require_details=False,
                                       trace=loaded.get('trace'), execution=loaded.get('execution'),
                                       project_inputs=project_inputs,
                                       expected_inputs=project_inputs['fingerprint'] if project_inputs is not None else None,
-                                      _manual_handoff=manual_handoff)
+                                      _manual_handoff=manual_handoff, _handoff=True)
         _require(quality_check['valid'], f"invalid handoff content review: {quality_check['errors']}")
         reviewed = {(entry['stage'], entry['artifact']['path']) for entry in loaded['quality']['stages']}
         _require({(node['stage'], node['source']) for node in state['artifacts'] if node['status'] == 'completed'}
@@ -692,14 +728,6 @@ def main():
             targets = [tuple(t.split(':', 1)) for t in (args.target or [])] if args.mode == 'checkpoint' else None
             if args.mode == 'checkpoint' and (not targets or any(len(t) != 2 for t in targets)):
                 raise ValueError('checkpoint requires --target stage:artifact')
-            if args.no_project_inputs:
-                from markdown_it import MarkdownIt
-                for _, path in targets:
-                    artifact = local_file(args.root, path)
-                    if artifact.suffix.lower() in ('.md', '.markdown') and any(
-                            token.type == 'fence' and token.info.strip() == 'project-checks'
-                            for token in MarkdownIt('commonmark').parse(artifact.read_text())):
-                        raise ValueError('artifact declares project-checks; frozen project inputs are required')
             stages = list(dict.fromkeys(t[0] for t in targets)) if targets else args.stage
             result = check_quality(value, args.root, stages, require_details=args.require_details or args.mode == 'checkpoint',
                                    trace=trace, execution=execution, project_inputs=inputs,

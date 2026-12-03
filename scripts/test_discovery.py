@@ -287,7 +287,8 @@ class DiscoveryCliTest(unittest.TestCase):
             self.assertIn("No endpoints affected by the changed files", unchanged.stdout)
             self.assertFalse((root / "empty.md").exists())
 
-    def test_changed_locates_only_reachable_schemas(self):
+    def test_changed_prefers_source_paths_and_locates_only_reachable_fallbacks(self):
+        from dataclasses import replace
         from generate_api_docs import affected_endpoints, scan_java_document
         order_source = '''
             package example;
@@ -315,6 +316,12 @@ class DiscoveryCliTest(unittest.TestCase):
                 "Widget": [{"path": str(root / "Widget.java"), "line": 3, "kind": "class", "name": "Widget"}],
             }}, project_root=root)
             affected = affected_endpoints(document, engine, [order])
+            self.assertEqual(["createOrder"], [item.name for item in affected])
+            self.assertEqual([], engine.locate_calls)
+
+            legacy = replace(document, schemas={identity: replace(schema, source_files=())
+                                                for identity, schema in document.schemas.items()})
+            affected = affected_endpoints(legacy, engine, [order])
             self.assertEqual(["createOrder"], [item.name for item in affected])
             self.assertIn("Order", engine.locate_calls)
             self.assertNotIn("Widget", engine.locate_calls)

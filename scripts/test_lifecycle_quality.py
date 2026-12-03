@@ -334,6 +334,147 @@ class QualityTraceTests(unittest.TestCase):
         (self.root / 'prd.md').write_text('edited after handoff')
         self.assertFalse(check_handoff(packet, self.root)['ready'])
 
+    def test_role_bundle_identity_is_required_by_handoff_and_l3_checkpoint(self):
+        from lifecycle_checklist import load_catalog
+        from product_inputs import freeze_inputs
+
+        for code in ('R1', 'REQ-OTHER'):
+            with self.subTest(code=code):
+                root = self.root / code
+                root.mkdir()
+                quality, trace = scenario(root)
+                identity = f'> 需求编码：{code}\n> 产品版本：v1\n> 状态：已确认\n'
+                (root / 'prd.md').write_text('# 查询\n'+identity+' > 交付角色：engineering\n> 功能追踪角色：engineering\n\n'
+                    '### FR-01 查看状态\n状态：已确认\n依据：SRC-01\n原型：否\n适用角色：engineering\n配图：无\n'
+                    '确认记录：负责人确认 v1。\n规则 FR-01：仅本人可以查看当前状态。\n\n#### AC-01 查看状态\n'
+                    '验收条件：查询本人记录。\n预期结果：返回当前状态。\n既有实现结果：不适用\n\n### SRC-01 既定口径\n模拟场景。\n')
+                (root / 'engineering.md').write_text('# 产研稿\n'+identity+'> 角色：engineering\n> 功能需求：FR-01\n\n'
+                    '## 核心功能与核心流程\n规则 FR-01：仅本人可以查看当前状态。\n\n[基线](prd.md)\n[辅助资料](support.md)\n')
+                (root / 'support.md').write_text('# 辅助资料\n'+identity+'\n支撑资料。\n')
+                bundle = root / 'bundle.json'
+                bundle.write_text(json.dumps({'schemaVersion':1, 'requirementCode':code, 'version':'v1',
+                    'artifacts':{'prd':reference(root,'prd.md'), 'rolePrds':[reference(root,'engineering.md')]}}))
+                snapshot = freeze_inputs(bundle=bundle)
+                scope = {'project_inputs': snapshot, 'expected_inputs': snapshot['fingerprint']}
+                entry = quality['stages'][0]
+                entry['artifact'] = reference(root, 'prd.md')
+                citations = [reference(root, 'prd.md', '返回当前状态。')]
+                for item in entry['checks']:
+                    item['evidence'] = citations
+                for group in ('requirements', 'acceptance'):
+                    trace[group][0]['source'] = reference(root, 'prd.md')
+                (root / 'trace.json').write_text(json.dumps(trace))
+                execution = root / 'execution.json'
+                run = subprocess.run([sys.executable, '-B', str(ROOT / 'scripts/lifecycle_test_runner.py'),
+                    '--root', str(root), '--trace', 'trace.json', '--output', str(execution)],
+                    capture_output=True, text=True, timeout=20)
+                self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+                packet, state, transfer_quality = handoff(root, quality, trace, json.loads(execution.read_text()))
+                catalog = load_catalog('L3')
+                rows = []
+                for item in catalog['items']:
+                    row = {'id':item['id'], 'reason':'Explicit fixture scope.', 'evidence':citations,
+                           'applicability':'applicable' if item['required'] else 'not_applicable'}
+                    if item['required']:
+                        row['verification'] = {'kind':'review', 'result':'passed', 'evidence':citations}
+                    rows.append(row)
+                entry['coverage'] = {'catalog_sha256':catalog['fingerprint'], 'items':rows}
+                results = [check_handoff(packet, root, purpose, **scope) for purpose in ('tested','transfer')]
+                results.append(check_quality(quality, root, ['L3'], targets=[('L3','prd.md')],
+                                             require_details=True, **scope))
+                for result in results:
+                    self.assertEqual(result['ready'], code == 'R1', result)
+                    if code != 'R1':
+                        self.assertIn('subject_ref', '\n'.join(result['errors']))
+                without_snapshot = check_quality(quality, root, ['L3'], targets=[('L3','prd.md')], require_details=True)
+                self.assertFalse(without_snapshot['ready'], without_snapshot)
+                self.assertIn('Bundle' if code == 'R1' else 'subject_ref', '\n'.join(without_snapshot['errors']))
+                for text_artifact, emphasis in (('tracking.txt', False), ('tracking-emphasis.md', True)):
+                    with self.subTest(text_artifact=text_artifact):
+                        text = (root / 'prd.md').read_text()
+                        if emphasis:
+                            text = text.replace('需求编码', '需求**编码**').replace('角色', '角**色**')
+                        (root / text_artifact).write_text(text)
+                        renamed = copy.deepcopy(quality)
+                        renamed_entry = renamed['stages'][0]
+                        renamed_entry['artifact'] = reference(root, text_artifact)
+                        evidence = [reference(root, text_artifact, '返回当前状态。')]
+                        for check in renamed_entry['checks'] + renamed_entry['coverage']['items']:
+                            check['evidence'] = evidence
+                            if 'verification' in check:
+                                check['verification']['evidence'] = evidence
+                        result = check_quality(renamed, root, ['L3'], targets=[('L3', text_artifact)])
+                        (root / text_artifact).unlink()
+                        self.assertFalse(result['ready'], result)
+                        self.assertIn('Bundle' if code == 'R1' else 'subject_ref', '\n'.join(result['errors']))
+                if code != 'R1':
+                    continue
+                role = 'engineering.md'
+                role_citation = [reference(root, role, '仅本人可以查看当前状态。')]
+                role_review = copy.deepcopy(quality)
+                role_entry = role_review['stages'][0]
+                role_entry['artifact'] = reference(root, role)
+                for row in [*role_entry['checks'], *role_entry['coverage']['items']]:
+                    row['evidence'] = role_citation
+                    if 'verification' in row:
+                        row['verification']['evidence'] = role_citation
+                targets = [('L3', role)]
+                self.assertTrue(check_quality(role_review, root, require_details=True, targets=targets, **scope)['ready'])
+                result = check_quality(role_review, root, require_details=True, targets=targets)
+                self.assertFalse(result['ready'], result)
+                self.assertIn('Bundle', '\n'.join(result['errors']))
+                role_entry['artifact'] = reference(root, 'support.md')
+                result = check_quality(role_review, root, require_details=True, targets=[('L3','support.md')], **scope)
+                self.assertFalse(result['ready'], result)
+                self.assertIn('not a frozen product input', '\n'.join(result['errors']))
+                for name, quote, ready in (
+                        (role, '仅本人可以查看当前状态。', True),
+                        ('support.md', '支撑资料。', False)):
+                    with self.subTest(l3_handoff_artifact=name):
+                        additional = copy.deepcopy(next(node for node in state['artifacts'] if node['stage'] == 'L3'))
+                        additional.update(id='extra-l3', source=name)
+                        additional['evidence'][0]['subject']['id'] = additional['id']
+                        state['artifacts'].append(additional)
+                        state['branches'][0]['required'].append(additional['id'])
+                        report = copy.deepcopy(transfer_quality['stages'][0])
+                        report['artifact'] = reference(root, name)
+                        for row in report['checks']:
+                            row['evidence'] = [reference(root, name, quote)]
+                        transfer_quality['stages'].append(report)
+                        for key, filename, payload in (('record', 'lifecycle-record.json', state),
+                                                       ('quality', 'quality.json', transfer_quality)):
+                            (root / filename).write_text(json.dumps(payload))
+                            packet[key] = reference(root, filename)
+                        packet['files'] = [reference(root, path.name) for path in root.iterdir() if path.is_file()]
+                        for purpose in ('tested', 'transfer'):
+                            result = check_handoff(packet, root, purpose, **scope)
+                            self.assertEqual(result['ready'], ready, result)
+                            if not ready:
+                                self.assertIn('not a frozen product input', '\n'.join(result['errors']))
+                        state['artifacts'].pop()
+                        state['branches'][0]['required'].pop()
+                        transfer_quality['stages'].pop()
+                for artifact in state['artifacts']:
+                    artifact['source'] = role
+                for report in transfer_quality['stages']:
+                    report['artifact'] = reference(root, role)
+                    for row in report['checks']:
+                        row['evidence'] = role_citation
+                for key, filename, payload in (('record', 'lifecycle-record.json', state),
+                                               ('quality', 'quality.json', transfer_quality)):
+                    (root / filename).write_text(json.dumps(payload))
+                    packet[key] = reference(root, filename)
+                packet['prd'] = reference(root, role)
+                packet.pop('trace')
+                packet.pop('execution')
+                bundle.unlink()
+                primary = root / 'prd.md'
+                primary.write_text(primary.read_text().replace('交付角色：engineering', '交付角色：engineering qa'))
+                packet['files'] = [reference(root, path.name) for path in root.iterdir() if path.is_file()]
+                result = check_handoff(packet, root, 'transfer')
+                self.assertFalse(result['ready'], result)
+                self.assertIn('Bundle', '\n'.join(result['errors']))
+
     def test_tested_handoff_rejects_execution_for_a_different_requirement_document(self):
         (self.root / 'other.md').write_text('Another requirement and acceptance.')
         for group in ('requirements', 'acceptance'):
@@ -392,7 +533,7 @@ class QualityTraceTests(unittest.TestCase):
                     attachment.write_text('Frozen supporting material.')
                     primary.write_text(text + '\n[附件](support.txt)\n')
                 if layout == 'duplicate-version':
-                    primary.write_text(text + '\n> 产品版本：v1\n')
+                    primary.write_text(text.replace('> 产品版本：v1', '> 产品版本：v1\n> 产品版本：v1', 1))
                 entry = self.quality['stages'][0]
                 entry['artifact'] = reference(self.root, primary.name)
                 for item in entry['checks']:
@@ -569,6 +710,21 @@ class QualityTraceTests(unittest.TestCase):
         missing = check_handoff(packet, self.root, 'transfer')
         self.assertFalse(missing['ready'], missing)
         self.assertIn(image.name, str(missing['errors']))
+
+    def test_manual_transfer_rejects_role_group_primary(self):
+        primary = self.root / 'prd.md'
+        primary.write_text('# 角色组交接草稿\n> 产品版本：v1\n> 状态：草稿\n'
+                           '> 需求编码：R1\n> 交付角色：business engineering\n')
+        entry = self.quality['stages'][0]
+        entry['artifact'] = reference(self.root, primary.name)
+        for item in entry['checks']:
+            item['evidence'] = [reference(self.root, primary.name, '角色组交接草稿')]
+        packet, _, _ = self.handoff()
+        packet.pop('trace')
+        packet.pop('execution')
+        result = check_handoff(packet, self.root, 'transfer')
+        self.assertFalse(result['ready'], result)
+        self.assertIn('Product Bundle', str(result['errors']))
 
     def test_legacy_handoff_with_trace_checks_local_attachment_inventory(self):
         primary = self.root / 'prd.md'

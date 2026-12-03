@@ -36,10 +36,223 @@ def add_vertex(model, ident, x, y, width=50, height=50, value=""):
     return cell
 
 
+def add_route(model, ident, *points):
+    cell = ET.SubElement(model.find("root"), "mxCell", id=ident, edge="1", parent="1",
+                         style="noEdgeStyle=1;")
+    geometry = ET.SubElement(cell, "mxGeometry", relative="1")
+    for role, (x, y) in (("sourcePoint", points[0]), ("targetPoint", points[-1])):
+        ET.SubElement(geometry, "mxPoint", {"as": role, "x": str(x), "y": str(y)})
+    waypoints = ET.SubElement(geometry, "Array", {"as": "points"})
+    for x, y in points[1:-1]:
+        ET.SubElement(waypoints, "mxPoint", x=str(x), y=str(y))
+    return cell
+
+
 class DrawioQualityTest(unittest.TestCase):
-    def check(self, model):
+    def check(self, model, *, flow_layout=False):
         from drawio_quality import check_drawio_quality
-        return check_drawio_quality(ET.tostring(model, encoding="unicode"))
+        return check_drawio_quality(ET.tostring(model, encoding="unicode"), flow_layout=flow_layout)
+
+    def test_flow_reports_crossing_overlap_and_ambiguous_touch_for_explicit_routes(self):
+        cases = [
+            ("edge_crossing", ((300, 70), (300, 130), (300, 190))),
+            ("edge_crossing", ((250, 180), (350, 80))),
+            ("edge_overlap", ((290, 130), (330, 130))),
+            ("edge_touch", ((300, 190), (300, 130))),
+        ]
+        for expected, coordinates in cases:
+            with self.subTest(expected=expected, coordinates=coordinates):
+                model = diagram()
+                add_route(model, "branch", *coordinates)
+                report = self.check(model, flow_layout=True)
+                self.assertEqual(report["status"], "partial")
+                self.assertEqual(report["problems"], [])
+                self.assertEqual(len(report["layoutWarnings"]), 1)
+                self.assertRegex(report["layoutWarnings"][0], f"^page .+: {expected}: ab .+ branch")
+                self.assertNotIn("layoutWarnings", self.check(model))
+
+    def test_flow_shared_endpoint_and_common_terminal_segments_are_clear(self):
+        model = diagram(points=())
+        model.find("root/mxCell[@id='ab']").set("value", "")
+        add_vertex(model, "c", 380, 210, 120, 60)
+        branch = add_route(model, "branch", (140, 130), (275, 130), (275, 240), (380, 240))
+        branch.set("source", "a")
+        branch.set("target", "c")
+        branch.set("style", "noEdgeStyle=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;")
+        for point in list(branch.findall("mxGeometry/mxPoint")):
+            branch.find("mxGeometry").remove(point)
+        add_route(model, "continuation", (475, 295), (475, 345))
+        add_route(model, "next", (475, 345), (540, 345))
+        self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_flow_warns_when_two_distinct_edges_use_an_identical_route(self):
+        model = diagram()
+        root = model.find("root")
+        original = root.find("mxCell[@id='ab']")
+        original.set("value", "")
+        duplicate = ET.fromstring(ET.tostring(original))
+        duplicate.set("id", "duplicate")
+        root.append(duplicate)
+        self.assertIn("edge_overlap", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
+
+    def test_flow_warns_of_a_tight_gap_between_rectangular_nodes(self):
+        for gap, should_warn in ((0, True), (15, True), (16, False), (34, False)):
+            with self.subTest(gap=gap):
+                model = diagram()
+                add_vertex(model, "c", 20, 160 + gap, width=120, height=60)
+                report = self.check(model, flow_layout=True)
+                self.assertEqual(report["problems"], [])
+                self.assertEqual(bool(report["layoutWarnings"]), should_warn)
+                if should_warn:
+                    self.assertIn("node_spacing: a", report["layoutWarnings"][0])
+
+    def test_flow_checks_fixed_diamond_ports_without_guessing_perimeter_projection(self):
+        for style in ("rhombus;", "shape=rhombus;"):
+            with self.subTest(style=style):
+                model = diagram()
+                model.find("root/mxCell[@id='a']").set("style", style)
+                branch = add_route(model, "branch", (300, 70), (300, 190))
+                report = self.check(model, flow_layout=True)
+                self.assertIn("edge_crossing", report["layoutWarnings"][0])
+                self.assertTrue(any("diamond" in finding for finding in report["unchecked"]))
+                edge = model.find("root/mxCell[@id='ab']")
+                edge.set("style", edge.get("style").replace("exitY=0.5", "exitY=0.75"))
+                self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+                self.assertIn("projected perimeter port", " ".join(self.check(model, flow_layout=True)["unchecked"]))
+                branch.set("style", "edgeStyle=orthogonalEdgeStyle;")
+                self.assertIn("automatic route", " ".join(self.check(model, flow_layout=True)["unchecked"]))
+
+    def test_simple_decision_reports_a_branch_attached_to_a_diamond_slope(self):
+        model = diagram(points=())
+        root = model.find("root")
+        root.find("mxCell[@id='a']").set("style", "rhombus;")
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("style", edge.get("style").replace(
+            "exitX=1;exitY=0.5;", "exitX=0.75;exitY=0.75;exitPerimeter=0;"))
+        add_vertex(model, "c", 20, 235, width=120)
+        other = ET.SubElement(root, "mxCell", id="ac", source="a", target="c", edge="1", parent="1",
+                              style="noEdgeStyle=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        ET.SubElement(other, "mxGeometry", relative="1")
+        report = self.check(model, flow_layout=True)
+        self.assertEqual(report["problems"], [])
+        self.assertIn("decision_port: ab", " ".join(report["layoutWarnings"]))
+        edge.set("style", edge.get("style").replace("exitX=0.75;exitY=0.75;", "exitX=1;exitY=0.5;"))
+        self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_declared_straight_route_reports_bends_and_misaligned_nodes(self):
+        model = diagram(points=((200, 130), (200, 175), (330, 175), (330, 130)))
+        root = model.find("root")
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("data-flow-route", "straight-horizontal")
+        report = self.check(model, flow_layout=True)
+        self.assertEqual(report["problems"], [])
+        self.assertIn("edge_detour: ab", " ".join(report["layoutWarnings"]))
+        self.assertNotIn("route_alignment", " ".join(report["layoutWarnings"]))
+        root.find("mxCell[@id='b']/mxGeometry").set("y", "115")
+        warning = " ".join(self.check(model, flow_layout=True)["layoutWarnings"])
+        self.assertIn("edge_detour: ab", warning)
+        self.assertIn("route_alignment: ab", warning)
+        root.find("mxCell[@id='b']/mxGeometry").set("y", "100")
+        geometry = edge.find("mxGeometry")
+        geometry.remove(geometry.find("Array"))
+        self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_inline_condition_leaves_visible_line_before_the_arrowhead(self):
+        model = diagram(points=())
+        root = model.find("root")
+        target = root.find("mxCell[@id='b']/mxGeometry")
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("value", "有匹配流水且合计相等")
+        edge.set("style", edge.get("style") +
+                 "fontSize=13;endArrow=block;endSize=18;labelBackgroundColor=#FFFFFF;")
+        target.set("x", "274")
+        report = self.check(model, flow_layout=True)
+        self.assertEqual(report["problems"], [])
+        self.assertIn("edge_label_clearance: ab", " ".join(report["layoutWarnings"]))
+        target.set("x", "350")
+        self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_inline_condition_on_bend_reports_insufficient_clearance(self):
+        model = diagram(points=((260, 130), (260, 220), (380, 220)))
+        root = model.find("root")
+        root.find("mxCell[@id='b']/mxGeometry").set("y", "190")
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("value", "等待入账成功")
+        edge.set("style", edge.get("style") + "labelBackgroundColor=#FFFFFF;")
+        edge.find("mxGeometry").set("x", "-0.29")
+        report = self.check(model, flow_layout=True)
+        self.assertEqual(report["problems"], [])
+        self.assertIn("edge_label_clearance: ab", " ".join(report["layoutWarnings"]))
+        edge.find("mxGeometry").set("y", "30")
+        self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_hidden_layer_is_excluded_and_visible_edges_require_review(self):
+        model = diagram()
+        root = model.find("root")
+        layer = ET.SubElement(root, "mxCell", id="draft", parent="0", visible="0")
+        add_vertex(model, "duplicate", 20, 100, 120, 60, "入口").set("parent", "draft")
+        self.assertEqual(self.check(model)["status"], "pass")
+        layer.set("visible", "1")
+        self.assertIn("label_overlap", " ".join(self.check(model)["problems"]))
+        layer.set("visible", "0")
+        root.find("mxCell[@id='ab']").set("target", "duplicate")
+        self.assertIn("hidden terminal", " ".join(self.check(model)["unchecked"]))
+        root.find("mxCell[@id='1']").set("visible", "0")
+        report = self.check(model)
+        self.assertEqual(report["status"], "fail")
+        self.assertIn("no visible", " ".join(report["problems"]))
+
+    def test_visible_external_shape_assets_are_reported_for_export_review(self):
+        model = diagram()
+        external = add_vertex(model, "external", 30, 250)
+        external.set("style", "shape=image;image=https://example.invalid/icon.svg;")
+        embedded = add_vertex(model, "embedded", 140, 250)
+        embedded.set("style", "shape=image;image=data:image/png;base64,AAAA;")
+        report = self.check(model)
+        self.assertEqual(report["status"], "partial")
+        asset_checks = [finding for finding in report["unchecked"] if "external image" in finding]
+        self.assertEqual(len(asset_checks), 1, report)
+        self.assertIn("external:", asset_checks[0])
+        self.assertNotIn("example.invalid", asset_checks[0])
+        external.set("visible", "0")
+        self.assertNotIn("external image", " ".join(self.check(model)["unchecked"]))
+
+    def test_hidden_label_does_not_participate_in_fit_or_collision_checks(self):
+        model = diagram(label="超长标签" * 50)
+        node = model.find("root/mxCell[@id='a']")
+        visible_style = node.get("style")
+        self.assertEqual(self.check(model)["status"], "fail")
+        for style in ("noLabel=1;", "textOpacity=0;"):
+            node.set("style", visible_style + style)
+            self.assertEqual(self.check(model)["status"], "pass")
+
+    def test_flow_layout_checks_unlabeled_sibling_nodes_without_rejecting_freeform(self):
+        from drawio_quality import check_drawio_quality
+
+        model = ET.fromstring('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
+        add_vertex(model, "a", 20, 20)
+        other = add_vertex(model, "b", 21, 20)
+        freeform = self.check(model)
+        self.assertNotEqual(freeform["status"], "fail")
+        self.assertIn("node_overlap", " ".join(freeform["unchecked"]))
+        strict = check_drawio_quality(ET.tostring(model), flow_layout=True)
+        self.assertIn("node_overlap", " ".join(strict["problems"]))
+        other.find("mxGeometry").set("x", "70")
+        touching = self.check(model, flow_layout=True)
+        self.assertEqual(touching["problems"], [])
+        self.assertIn("node_spacing", " ".join(touching["layoutWarnings"]))
+
+    def test_deep_groups_and_wide_sibling_sets_do_not_crash(self):
+        model = ET.fromstring('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/></root></mxGraphModel>')
+        parent = "1"
+        for index in range(1100):
+            child = add_vertex(model, f"group{index}", 0, 0)
+            child.set("style", "container=1;")
+            child.set("parent", parent)
+            parent = child.get("id")
+        for index in range(1500):
+            add_vertex(model, f"node{index}", index * 55, 0).set("parent", parent)
+        self.assertEqual(self.check(model)["status"], "pass")
 
     def test_valid_chinese_polyline_and_boundary_contact(self):
         model = diagram()
@@ -360,12 +573,32 @@ class DrawioQualityTest(unittest.TestCase):
         ET.SubElement(document, "diagram", name="compressed").text = "compressed"
         self.assertEqual(self.check(document)["status"], "partial")
 
+    def test_wrapped_placeholder_labels_are_reported_for_visual_review(self):
+        model = diagram()
+        root = model.find("root")
+        node = root.find("mxCell[@id='a']")
+        root.remove(node)
+        del node.attrib["id"]
+        wrapper = ET.SubElement(root, "UserObject", id="a", label="%labelText%", placeholders="1")
+        wrapper.append(node)
+        report = self.check(model)
+        self.assertTrue(any("a: " in item and "substituted label" in item for item in report["unchecked"]))
+
     def test_malformed_geometry_is_a_structured_failure(self):
         for value in ("NaN", "inf", "bad", "-5"):
             with self.subTest(value=value):
                 model = diagram()
                 model.find("root/mxCell[@id='a']/mxGeometry").set("width", value)
                 self.assertEqual(self.check(model)["status"], "fail")
+
+    def test_model_rejects_unresolved_references_before_checking_geometry(self):
+        for ident, attribute in (("a", "parent"), ("ab", "target")):
+            with self.subTest(attribute=attribute):
+                model = diagram(edge_style="edgeStyle=orthogonalEdgeStyle;")
+                model.find(f"root/mxCell[@id='{ident}']").set(attribute, "missing")
+                report = self.check(model)
+                self.assertEqual(report["status"], "fail", report)
+                self.assertIn(f"{ident}: {attribute} references missing cell missing", " ".join(report["problems"]))
 
     def test_compressed_or_empty_input_is_not_a_false_pass(self):
         from drawio_quality import check_drawio_quality

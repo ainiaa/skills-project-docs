@@ -93,18 +93,35 @@ def merge_jar_schemas(document: ApiDocument, classpath: List[Path]) -> ApiDocume
     return ApiDocument(document.ir_version, document.language, document.framework, document.endpoints, schemas).normalized()
 
 
-def gradle_modules(controller: Path) -> List[Path]:
-    module = next((parent for parent in [controller.parent, *controller.parents] if gradle_build_file(parent)), None)
+def _gradle_location(controller):
+    module = next((parent for parent in controller.parents if gradle_build_file(parent)), None)
+    settings = next((path for parent in (module, *module.parents)
+                     if (path := gradle_settings_file(parent))), None) if module else None
+    return module, settings
+
+
+def gradle_project_root(controller):
+    module, settings = _gradle_location(controller)
+    return settings.parent if settings is not None else module
+
+
+def gradle_modules(controller: Path, inputs: Optional[set[Path]] = None) -> List[Path]:
+    module, settings = _gradle_location(controller)
     if module is None:
         return []
-    root = next((parent for parent in [module, *module.parents] if gradle_settings_file(parent)), module)
+    root = settings.parent if settings is not None else module
+    if inputs is not None and settings is not None:
+        inputs.add(settings)
     pending, visited = [module], set()
     while pending:
         current = pending.pop()
         if current in visited:
             continue
         visited.add(current)
-        text = gradle_build_file(current).read_text(encoding="utf-8")
+        build = gradle_build_file(current)
+        if inputs is not None:
+            inputs.add(build)
+        text = build.read_text(encoding="utf-8")
         for project_name in re.findall(r"project\(\s*(?:path\s*[:=]\s*)?['\"]:([^'\"]+)", text):
             child = root.joinpath(*project_name.split(":"))
             if gradle_build_file(child):
@@ -122,15 +139,18 @@ def gradle_settings_file(directory: Path) -> Optional[Path]:
                  if (directory / name).is_file()), None)
 
 
-def resolved_gradle_source_roots(controller: Path) -> List[Path]:
-    return [module / "src/main/java" for module in gradle_modules(controller)
+def resolved_gradle_source_roots(controller: Path, inputs: Optional[set[Path]] = None) -> List[Path]:
+    return [module / "src/main/java" for module in gradle_modules(controller, inputs)
             if (module / "src/main/java").is_dir()]
 
 
-def resolved_gradle_jars(controller: Path) -> List[Path]:
+def resolved_gradle_jars(controller: Path, inputs: Optional[set[Path]] = None) -> List[Path]:
     coordinates = set()
-    for module in gradle_modules(controller):
-        text = gradle_build_file(module).read_text(encoding="utf-8")
+    for module in gradle_modules(controller, inputs):
+        build = gradle_build_file(module)
+        if inputs is not None:
+            inputs.add(build)
+        text = build.read_text(encoding="utf-8")
         coordinates.update(re.findall(r"['\"]([\w.-]+):([\w.-]+):([^'\"]+)['\"]", text))
     cache = Path.home() / ".gradle/caches/modules-2/files-2.1"
     jars = []
@@ -169,12 +189,17 @@ def scanner_output_dir() -> Path:
 
 
 def scan_java_document(roots: List[Path], controllers: Optional[List[Path]] = None) -> ApiDocument:
-    command = ["java", "-cp", str(scanner_output_dir()), "ApiSaviorAstScanner"]
+    inputs = []
     for root in roots:
-        command.extend(["--source", str(root)])
+        inputs.extend(("--source", str(root)))
     for controller in controllers or []:
-        command.extend(["--controller", str(controller)])
-    result = subprocess.run(command, check=True, text=True, capture_output=True)
+        inputs.extend(("--controller", str(controller)))
+    with tempfile.TemporaryDirectory(prefix="api-docs-java-") as directory:
+        manifest = Path(directory) / "inputs"
+        # NUL-delimited UTF-8 preserves every supported path without launcher quoting.
+        manifest.write_bytes("\0".join(inputs).encode("utf-8"))
+        command = ["java", "-cp", str(scanner_output_dir()), "ApiSaviorAstScanner", "--input-manifest", str(manifest)]
+        result = subprocess.run(command, check=True, text=True, capture_output=True)
     data = json.loads(result.stdout)
     raw_schemas = data["schemas"]
 
@@ -193,7 +218,8 @@ def scan_java_document(roots: List[Path], controllers: Optional[List[Path]] = No
                              fields(item["fields"]), item.get("parent_schema_id", ""), item.get("type_parameters", []),
                              [EnumOption(**option) for option in item.get("enum_options", [])],
                              item.get("ignored_properties", []), item.get("allow_getters", False),
-                             item.get("allow_setters", False))
+                             item.get("allow_setters", False),
+                             source_files=(str(Path(item["source_file"]).resolve()),) if item.get("source_file") else ())
         for item in raw_schemas
     }
     document = ApiDocument(data["ir_version"], data["language"], data["framework"],

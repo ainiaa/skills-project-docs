@@ -23,7 +23,7 @@
 
 同一集合还支持 PRD 与可点击原型、Java / FastAPI 接口文档、技术图、项目说明，以及从业务痛点到上线的生命周期交接。统一入口 `project-docs` 按任务组合六个专用 Skill。支持 Codex、Claude Code、ZCode、DSH、Gemini CLI、Grok Build、pi 和 OpenCode，所有宿主复用同一仓库和渲染引擎。
 
-当前版本：[0.11.1](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.11.1)。改动记录见[变更日志](CHANGELOG.md)。
+当前版本：[0.12.0](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.12.0)。改动记录见[变更日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -36,10 +36,10 @@ bash install.sh --uninstall --host codex
 也可以直接安装到 Codex（需要 Node.js 与 npm）：
 
 ```bash
-npx skills add ainiaa/skills-project-docs --skill '*' -g -a codex
+npx skills@1.7.6 add ainiaa/skills-project-docs --skill '*' -g -a codex
 ```
 
-此方式附带各 Skill 所需的共享脚本和资料；运行脚本需要 Python 3.11+，Product 校验还需要在该 Python 环境安装 [Markdown 解析依赖](scripts/requirements-product.txt)。安装时不会自动安装这些依赖、Product 的第三方 Skill 或绘图引擎；使用绘图能力时，Skill 会按自身指引检查并可能补装缺失的引擎。需要完整安装时，先用 `npx skills remove -g -a codex` 交互式移除本集合的同名条目，再使用下方的安装器，以免路径冲突。选择单个 Skill 可把 `'*'` 换成名称；更新时用 `npx skills update -g <已安装的本集合 Skill 名称>` 指定名称，更新后刷新宿主的 Skill 发现。
+此方式附带各 Skill 所需的共享脚本和资料；运行脚本需要 Python 3.11+，Product 校验还需要在该 Python 环境安装 [Markdown 解析依赖](scripts/requirements-product.txt)。安装时不会自动安装这些依赖、Product 的第三方 Skill 或绘图引擎；使用绘图能力时，Skill 会按自身指引检查并可能补装缺失的引擎。需要完整安装时，先用 `npx skills@1.7.6 remove -g -a codex` 交互式移除本集合的同名条目，再使用下方的安装器，以免路径冲突。选择单个 Skill 可把 `'*'` 换成名称。更新时用 `npx skills@1.7.6 update -g <已安装的本集合 Skill 名称>` 指定名称，更新后刷新宿主的 Skill 发现。
 
 也可以使用本项目的 GitHub 安装命令，同时安装 Product 需要的三个第三方 Skill：
 
@@ -164,7 +164,7 @@ Claude Code 使用 `/project-docs-product`，其他宿主也可直接描述目�
 - **决定可追溯。** 来源事实、用户决定、建议和未决分别表达；资料充分直接整理，冲突只阻塞相关部分。保留原编号及有效确认，规则变化后重新核对受影响的主文、追踪、图和验收，不把未回复或局部认可当作全文批准。
 - **按授权交付。** 默认输出到被分析仓库之外。PRD 中必要的页面示意和业务图不等于完整原型；只交付文档不自动开始研发、提交或外发。可选 PDLC 协作缺失不阻塞独立交付。
 
-工作约定见[资料与质量](skills/project-docs-product/references/input-and-quality.md)、[阅读与变更](skills/project-docs-product/references/reading-and-change.md)和[增量设计](skills/project-docs-product/references/brownfield-delivery.md)。
+日常写作看[通用 PRD 规范](skills/project-docs-product/references/reading-and-change.md)，涉及财务、电商或供应链时查[领域规范](skills/project-docs-product/references/domains/README.md)。交付前用[PRD 检查清单](skills/project-docs-product/references/prd-checklist.md)走读。
 
 ### 可点击原型与实际验收
 
@@ -240,7 +240,7 @@ CI 执行确定性与无界面浏览器检查，明确标记模型行为未执�
 | 其他图型 | C4、UML 时序、BPMN 可视子集、ERD 等已实现 profile；其余官方图型可编写引擎原生文件并验收 |
 | 可用渲染引擎 | Mermaid、PlantUML、draw.io、Archify；按需求选择引擎和导出格式 |
 
-源码行校验能证明引用位置存在，不能单独证明业务关系、运行时行为或图面质量。[绘图规范](docs/DIAGRAM_STANDARD.md)说明图型选择和验收要求；[能力审计](docs/RENDERER_CAPABILITY_AUDIT.md)区分官方引擎能力、本项目的自动生成能力与原生文件通道。
+源码行校验能证明引用位置存在，不能单独证明业务关系、运行时行为或图面质量。画图遵循[绘图规范](docs/DIAGRAM_STANDARD.md)，审图与交付使用[出图检查清单](skills/project-docs-diagram/references/diagram-checklist.md)。[能力审计](docs/RENDERER_CAPABILITY_AUDIT.md)区分官方引擎能力、本项目的自动生成能力与原生文件通道。
 
 ### 四个渲染引擎分别能画什么
 
@@ -404,7 +404,7 @@ Skill 会定位源码并运行生成器；完整交付物包括 Markdown、Postm
 
 ## 使用 Project Docs Diagram
 
-在 Codex 或 Claude Code 中说“根据代码生成架构图”即可开始。Skill 会按[绘图规范](docs/DIAGRAM_STANDARD.md)确定视图和引擎；明确要求 C4、流程图、泳道图、时序图或其他图型时，会采用对应记法。参考图和长提示词不是必需输入。
+在 Codex 或 Claude Code 中说“根据代码生成架构图”即可开始。Skill 按用途选图型和引擎，再按[绘图规范](docs/DIAGRAM_STANDARD.md)规划整图。明确要求 C4、流程图、泳道图、时序图或其他图型时，会采用对应记法。
 
 可以直接说目标，也可以显式触发 Skill 并指定引擎、图型、导出格式。下列示例使用 Codex 的 `$project-docs-diagram`；在 Claude Code 中将其写作 `/project-docs-diagram`：
 
@@ -436,7 +436,7 @@ Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生
 - [Project Docs 统一入口](skills/project-docs/SKILL.md)
 - [Project Docs Product Skill](skills/project-docs-product/SKILL.md) · [PRD 模板](skills/project-docs-product/assets/prd-reader-template.md) · [原型规范](skills/project-docs-product/references/prototype.md)
 - [Project Docs API Skill](skills/project-docs-api/SKILL.md) · [API Document IR](references/api-document-ir.md)
-- [Project Docs Diagram Skill](skills/project-docs-diagram/SKILL.md) · [图型与证据规范](docs/DIAGRAM_STANDARD.md)
+- [Project Docs Diagram Skill](skills/project-docs-diagram/SKILL.md) · [绘图规范](docs/DIAGRAM_STANDARD.md) · [出图检查清单](skills/project-docs-diagram/references/diagram-checklist.md)
 - [Project Docs Overview Skill](skills/project-docs-overview/SKILL.md)
 - [渲染引擎能力审计](docs/RENDERER_CAPABILITY_AUDIT.md) · [draw.io 模板取舍](docs/ARCHITECTURE_TEMPLATE_RESEARCH.md)
 - [变更日志](CHANGELOG.md)
@@ -447,12 +447,12 @@ Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生
 
 `npx skills add --skill <名称>` 复制所选 Skill 目录，因此单独安装的入口各自携带其运行文件。整套使用时，源码检出运行 `bash install.sh --host <宿主>`，各入口通过软链接复用同一检出的脚本和资料。
 
+Product 与 Lifecycle 的 Python 覆盖率使用[统一检查命令](docs/00_standards/test-commands.yml)中的 `coverage`，与 CI 共用 90% 门槛。执行前准备 `pytest-cov` 和产品 Markdown 解析依赖。
+
 ```bash
 python3 -m unittest discover -s scripts -p 'test_*.py'
 # 隔离目录中实际执行 skills CLI，不改用户的全局安装
 PROJECT_DOCS_NPX_TEST=1 python3 -m unittest scripts.test_npx_install
-# 产品 Python 回归与覆盖率（需已有 pytest-cov；只统计四个产品入口，门槛90%）
-python3 -m pytest scripts/test_product_docs.py scripts/test_product_split.py scripts/test_product_dependencies.py scripts/test_product_bundle.py scripts/test_product_behavior_eval.py --cov --cov-fail-under=90
 # 产品运行时及退款真实无界面交互
 node --test scripts/test_product_runtime.mjs scripts/test_product_browser.mjs
 ```

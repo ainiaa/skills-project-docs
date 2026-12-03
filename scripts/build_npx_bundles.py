@@ -35,18 +35,20 @@ def script_paths(*names):
 
 COMMON = {"LICENSE", "references/audience.md"}
 DISCOVERY = script_paths("discovery.py", "python_runtime.py", "tree_sitter_engine.py", "queries")
-DIAGRAM_RUNTIME = DISCOVERY | script_paths(
+IMAGE_VALIDATION = script_paths("png_validation.py", "export_file_checks.py", "diagram_render_receipt.py")
+DIAGRAM_RUNTIME = DISCOVERY | IMAGE_VALIDATION | script_paths(
     "architecture_candidates.py", "architecture_ir.py", "architecture_landscape.py", "architecture_renderers.py",
     "codegraph_context.py", "diagram_profiles.py", "drawio_quality.py", "engine_paths.py", "export_archify.mjs",
     "generate_architecture.py", "install_renderers.py", "lifecycle_record.py", "render_native_diagram.py",
-) | {"skills/project-docs-diagram/references"}
+) | {"docs/DIAGRAM_STANDARD.md", "skills/project-docs-diagram/references"}
 DIAGRAM = DIAGRAM_RUNTIME | {
-    "docs/ARCHITECTURE_TEMPLATE_RESEARCH.md", "docs/DIAGRAM_STANDARD.md", "docs/RENDERER_CAPABILITY_AUDIT.md",
+    "docs/ARCHITECTURE_TEMPLATE_RESEARCH.md", "docs/RENDERER_CAPABILITY_AUDIT.md",
     "skills/project-docs-diagram/SKILL.md",
 }
-CHECKPOINT = script_paths(
+CHECKPOINT = IMAGE_VALIDATION | script_paths(
     "lifecycle_checklist.py", "lifecycle_quality.py", "lifecycle_record.py", "lifecycle_test_runner.py",
-    "product_inputs.py", "requirements-product.txt", "validate_product_doc.py",
+    "drawio_quality.py", "engine_paths.py", "product_browser.mjs", "product_bundle.py", "product_inputs.py",
+    "requirements-product.txt", "validate_product_doc.py",
 ) | {
     "skills/project-docs-lifecycle/references/checklist-catalog.json",
     "skills/project-docs-lifecycle/references/quality-and-trace.md",
@@ -68,7 +70,7 @@ SPECIALISTS = {
         "skills/project-docs-product/references/pdlc.md",
     },
     "project-docs-product": HANDOFF | DIAGRAM_RUNTIME | script_paths(
-        "install_product_dependencies.py", "product_browser.mjs", "product_bundle.py", "product_dependencies.py",
+        "install_product_dependencies.py", "product_dependencies.py",
         "project_doc_context.py",
     ) | {"references/third-party-notices.md", "skills/project-docs-product"},
     "project-docs-engineering": HANDOFF | script_paths("lifecycle_relations.py") | {
@@ -110,7 +112,7 @@ def repository_sources():
 
 
 def sources():
-    return sorted(path for path in repository_sources() if runtime_source(path))
+    return sorted(path for path in repository_sources() | set(map(Path, IMAGE_VALIDATION)) if runtime_source(path))
 
 
 def bundle_sources(name, paths):

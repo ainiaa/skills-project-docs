@@ -13,6 +13,30 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def freeze_native_verifiers(provider, handoff, verifiers, root):
+    from product_handoff import digest
+
+    runner = Path(provider) / 'scripts/work_item.py'
+    help_text = subprocess.run([sys.executable, str(runner), 'revise', '--help'],
+                               capture_output=True, text=True, check=True).stdout
+    if '--acceptance-verifiers-json' not in help_text:
+        return
+    path = Path(handoff['native_result']['path'])
+    state = json.loads(path.read_text())
+    reference = root / 'native-reference.json'
+    reference.write_text(json.dumps(state['reference_receipt']))
+    command = [sys.executable, str(runner), 'revise', '--state', str(path), '--workspace', state['workspace'],
+               '--baseline', state['baseline'], '--target', state['target'], '--reference-receipt', str(reference),
+               '--expected-state', digest(state), '--reason', 'Freeze native verifier commands for this scenario',
+               '--acceptance-verifiers-json', json.dumps(verifiers)]
+    for name, field in (('--requirement', 'requirements'), ('--acceptance', 'acceptance'), ('--decision', 'decisions')):
+        for value in state[field]:
+            command.extend((name, value))
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode:
+        raise AssertionError(result.stdout + result.stderr)
+
+
 class ProductHandoffTests(unittest.TestCase):
     def test_standalone_cli_reports_missing_provider_without_creating_state(self):
         command = [sys.executable, str(ROOT / 'scripts/product_handoff.py'),
@@ -97,9 +121,11 @@ class ProductHandoffTests(unittest.TestCase):
 
     def complete_handoff(self, handoff):
         runner = self.provider() / 'scripts/work_item.py'
+        argv = [sys.executable, '-c', 'pass']
+        freeze_native_verifiers(self.provider(), handoff, dict.fromkeys(handoff['acceptance'], argv), self.root)
         command = [sys.executable, str(runner), 'verify', '--state', handoff['native_result']['path'],
                    '--workspace', str(self.project), '--baseline', handoff['baseline'],
-                   '--argv-json', json.dumps([sys.executable, '-c', 'pass'])]
+                   '--argv-json', json.dumps(argv)]
         result = subprocess.run(command, capture_output=True, text=True, check=True)
         receipt = self.root / 'completion-receipt.json'
         receipt.write_text(json.dumps(json.loads(result.stdout)['receipt']))
@@ -273,7 +299,121 @@ class ProductHandoffTests(unittest.TestCase):
         self.assertEqual(result['provider'], 'native-v1')
         self.assertFalse(result['implementation_started'])
         self.assertFalse(self.state_root.exists())
+
+    def test_explicit_legacy_requirement_code_binds_native_target(self):
+        from product_handoff import adopt, prepare
+
+        provider = self.provider()
+        original = self.prd.read_text()
+        for code, split in (('REQ-ONE', False), ('REQ-ONE', True), ('旧需求-1', True)):
+            with self.subTest(code=code, split=split):
+                tracking = None
+                if split:
+                    main, declarations = original.split('## 来源', 1)
+                    self.prd.write_text(main + '[追踪](trace.md)\n')
+                    tracking = self.root / 'trace.md'
+                    tracking.write_text(f'## 追踪\n> 追踪版本：v1\n> 需求编码：{code}\n\n## 来源' + declarations)
+                else:
+                    self.prd.write_text(original.replace('> 产品版本：v1', f'> 产品版本：v1\n> 需求编码：{code}'))
+                state_root = self.root / f'state-{code}-{split}'
+                with self.assertRaisesRegex(ValueError, '需求编码'):
+                    prepare(self.prd, provider, self.project, 'OTHER-001', state_root, tracking=tracking)
+                self.assertFalse(state_root.exists())
+                request = prepare(self.prd, provider, self.project, code, state_root, tracking=tracking)
+                adopted = adopt(request)
+                state = json.loads(Path(adopted['native_result']['path']).read_text())
+                self.assertEqual(state['target'], code)
+
+    def test_confirmed_role_bundle_is_adopted_and_changes_in_any_role_invalidate_replay(self):
+        from product_handoff import adopt, prepare, recheck
+        from product_inputs import validate_snapshot
+
+        provider = self.provider()
+        identity = '> 需求编码：REQ-001\n> 产品版本：v1\n> 状态：已确认\n'
+        self.prd.write_text(self.prd.read_text().replace('> 产品版本：v1\n> 状态：已确认\n', identity
+            + '> 交付角色：engineering\n> 功能追踪角色：engineering\n').replace('原型：否\n',
+            '原型：否\n适用角色：engineering\n规则 FR-001：只展示当前状态。\n配图：无\n').replace('给定有效记录，打开详情时显示当前状态。',
+            '验收条件：打开有效记录。\n预期结果：展示当前状态。\n既有实现结果：不适用'))
+        role = self.root / 'engineering.md'
+        role.write_text('# 产研 PRD\n' + identity + '> 角色：engineering\n> 功能需求：FR-001\n\n'
+                        '## 详情与范围\n规则 FR-001：只展示当前状态。\n\n[追踪](prd.md)\n')
+        def artifact(path):
+            return {'path': path.name, 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+        bundle = self.root / 'bundle.json'
+        payload = {'schemaVersion': 1, 'requirementCode': 'REQ-001', 'version': 'v1',
+                   'artifacts': {'prd': artifact(self.prd), 'rolePrds': [artifact(role)]}}
+        bundle.write_text(json.dumps(payload))
+        command = [sys.executable, str(ROOT / 'scripts/product_handoff.py'), '--bundle', str(bundle),
+                   '--converge-root', str(provider), '--project', str(self.project),
+                   '--target', 'REQ-001', '--state-root', str(self.state_root)]
+        process = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        self.assertEqual(process.returncode, 0, process.stdout + process.stderr)
+        result = json.loads(process.stdout)
+        request = prepare(None, provider, self.project, 'REQ-001', self.state_root, bundle=bundle)
+        self.assertEqual(request['contract_fingerprint'], result['contract_fingerprint'])
+        self.assertEqual(set(request['acceptance']), {'AC-001'})
+        self.assertEqual({Path(item['path']).name for item in request['input_snapshot']['files']},
+                         {'prd.md', 'engineering.md', 'bundle.json'})
+        self.assertFalse(self.state_root.exists())
+        self.assertTrue(adopt(request)['adopted'])
+        self.assertEqual(recheck(request), request)
+        role.write_text(role.read_text() + '\n附注：交接之前核对记录编号。\n')
+        payload['artifacts']['rolePrds'] = [artifact(role)]
+        bundle.write_text(json.dumps(payload))
+        refreshed = prepare(None, provider, self.project, 'REQ-001', self.state_root, bundle=bundle)
+        self.assertNotEqual(request['input_snapshot']['requirements'], refreshed['input_snapshot']['requirements'])
+        with self.assertRaises(ValueError):
+            recheck(request)
+        self.assertEqual(validate_snapshot(request['input_snapshot']), request['input_snapshot'])
+        with self.assertRaisesRegex(ValueError, '需求编码'):
+            prepare(None, provider, self.project, 'REQ-OTHER', self.state_root, bundle=bundle)
         self.assertFalse((self.project / 'docs/.pdlc-state').exists())
+
+    def test_role_revision_resumes_after_previous_projection_applied_lifecycle(self):
+        from datetime import datetime, timezone
+        from lifecycle_record import update_record
+        from product_handoff import adopt, prepare, prepare_revision, recheck
+        from product_inputs import _describe, _snapshot_base, freeze_inputs
+        from product_revision import _plan
+        from test_product_revision import ProductRevisionTests
+
+        provider = self.provider()
+        fixture = ProductRevisionTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        before = fixture.handoff_snapshot('r1', formatted=True)
+        after = fixture.handoff_snapshot('r2', 'design', formatted=True)
+        record = {**json.loads(fixture.record_path.read_text()), 'subject_ref': 'REQ-ROLE'}
+        fixture.record_path.write_text(json.dumps(record))
+
+        def legacy_freeze(*args, **kwargs):
+            snapshot = freeze_inputs(*args, **kwargs)
+            return _describe(_snapshot_base(snapshot), legacy_markdown=True)
+
+        def request(snapshot):
+            return prepare(None, provider, self.project, 'REQ-ROLE', self.state_root,
+                           bundle=snapshot['bundle']['path'])
+
+        with patch('product_handoff.freeze_inputs', side_effect=legacy_freeze):
+            previous = adopt(request(before))
+            current = request(after)
+            impact = _plan(previous['input_snapshot'], current['input_snapshot'], str(fixture.record_path),
+                           record, fixture.bindings, datetime.now(timezone.utc).isoformat(),
+                           projection='legacy_markdown')
+            saved = prepare_revision(previous, current, impact)
+        update_record(fixture.record_path, impact['record_update']['candidate'], record['revision'])
+        applied = fixture.record_path.read_bytes()
+
+        refreshed = request(after)
+        self.assertNotEqual(current['input_snapshot']['fingerprint'], refreshed['input_snapshot']['fingerprint'])
+        self.assertEqual(current['input_snapshot']['files'], refreshed['input_snapshot']['files'])
+        self.assertEqual(recheck(saved), saved)
+        prepare_revision(previous, refreshed, impact)
+        recovered = adopt(saved)
+        self.assertEqual(recovered['native_result']['status'], 'revised')
+        self.assertEqual(fixture.record_path.read_bytes(), applied)
+        state = json.loads(Path(recovered['native_result']['path']).read_text())
+        self.assertEqual(state['decisions'], ['PRD version: r2'])
 
     def test_cli_defaults_to_inspection_and_explicit_adopt_is_idempotent(self):
         before = self.prd.read_bytes()
@@ -646,6 +786,10 @@ print(json.dumps(result))
         self.assertEqual(result['native_result']['path'],str(state))
         self.assertEqual(adopt(prepared)['native_result']['status'],'resumed')
         self.assertFalse(check(self.prd,old_map,self.provider(),self.project,previous['baseline'])['ready'])
+        freeze_native_verifiers(self.provider(), result, {
+            'AC-001': [sys.executable, '-m', 'unittest', 'test_cases.Case'],
+            'AC-002': [sys.executable, '-m', 'unittest', 'test_cases.Case.test_negative'],
+        }, self.root)
         status,red=verify();self.assertEqual(status,2,red);self.assertEqual(red['receipt']['test_check']['failed'],1)
         status,blocked=verify();self.assertEqual(blocked['reason'],'identical_verifier_failure');self.assertEqual(status,2)
         code.write_text('def total(values):\n if any(value<0 for value in values): raise ValueError("negative")\n return sum(values)\n')

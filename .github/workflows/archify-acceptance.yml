@@ -3,6 +3,16 @@ name: Architecture renderer acceptance
 on:
   push:
   pull_request:
+  workflow_dispatch:
+    inputs:
+      archify_candidate:
+        description: Run Archify 3.3.4 exports and explainer checks in isolation
+        type: boolean
+        default: false
+      drawio_candidate:
+        description: Run draw.io 32.7.4 exports in place of the pinned baseline
+        type: boolean
+        default: false
 
 jobs:
   archify:
@@ -15,20 +25,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Install headless media readers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils ffmpeg webp
       - name: Install pinned Archify through the skill installer
-        run: python3 scripts/install_renderers.py --engine archify
+        run: |
+          python3 scripts/install_renderers.py --engine archify
+          printf 'ARCHIFY_OFFICIAL_CLI=%s/bin/archify\n' "$UNDERSTAND_RENDERER_HOME" >> "$GITHUB_ENV"
+      - name: Select the isolated Archify compatibility candidate
+        if: ${{ inputs.archify_candidate }}
+        run: |
+          candidate="$RUNNER_TEMP/archify-candidate"
+          mkdir -p "$candidate"
+          curl --fail --location --retry 2 --max-time 120 --output "$candidate/archify.zip" \
+            https://github.com/tt-a1i/archify/releases/download/v3.3.4/archify.zip
+          printf '%s  %s\n' 5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99 "$candidate/archify.zip" | sha256sum --check
+          unzip -q "$candidate/archify.zip" -d "$candidate"
+          cli="$candidate/archify/bin/archify.mjs"
+          chmod +x "$cli"
+          printf 'ARCHIFY_OFFICIAL_CLI=%s\n' "$cli" >> "$GITHUB_ENV"
       - name: Run official Archify acceptance test
-        env:
-          ARCHIFY_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/archify
         run: python3 scripts/test_architecture.py
       - name: Run all ten native Archify modes and new-type export tests
-        env:
-          ARCHIFY_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/archify
         run: python3 -m unittest discover -s scripts -p 'test_*native*.py'
       - name: Run official explainer authoring, evidence, patch and browser export tests
         env:
           ARCHIFY_EXPLAINER_BROWSER_TEST: '1'
-          ARCHIFY_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/archify
         run: python3 -m unittest discover -s scripts -p 'test_archify_explainer.py'
     env:
       UNDERSTAND_RENDERER_HOME: ${{ github.workspace }}/.renderers/managed
@@ -49,6 +72,10 @@ jobs:
           java-version: '21'
       - name: Install the pinned product Markdown parser for full regression
         run: python3 -m pip install -r scripts/requirements-product.txt
+      - name: Install PDF page and text checks
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y poppler-utils
       - name: Install pinned official renderers through the skill installer
         run: |
           python3 scripts/install_renderers.py --engine mermaid --engine plantuml --engine drawio
@@ -56,12 +83,29 @@ jobs:
           printf '{"args":["--no-sandbox"]}\n' > /tmp/mermaid-puppeteer-ci.json
           printf '#!/bin/sh\nexec "%s" --puppeteerConfigFile /tmp/mermaid-puppeteer-ci.json "$@"\n' "$UNDERSTAND_RENDERER_HOME/bin/mmdc" > /tmp/mmdc-ci
           chmod +x /tmp/mmdc-ci
+          printf 'DRAWIO_OFFICIAL_CLI=%s/bin/drawio\n' "$UNDERSTAND_RENDERER_HOME" >> "$GITHUB_ENV"
+      - name: Select the isolated draw.io compatibility candidate
+        if: ${{ inputs.drawio_candidate }}
+        run: |
+          candidate="$RUNNER_TEMP/drawio-candidate"
+          mkdir -p "$candidate"
+          curl --fail --location --retry 2 --max-time 300 --output "$candidate/drawio.deb" \
+            https://github.com/jgraph/drawio-desktop/releases/download/v32.7.4/drawio-amd64-32.7.4.deb
+          printf '%s  %s\n' ffd8c110f1df8cde26a7fbd801212bd8381d257879f424a2191ec4cc491aa50b "$candidate/drawio.deb" | sha256sum --check
+          sudo apt-get install -y "$candidate/drawio.deb"
+          "$UNDERSTAND_RENDERER_HOME/bin/drawio" --version
       - name: Run official Mermaid, PlantUML, and draw.io acceptance test
         env:
           MERMAID_OFFICIAL_CLI: /tmp/mmdc-ci
           PLANTUML_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/plantuml
-          DRAWIO_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/drawio
+          PROJECT_DOCS_DRAWIO_REVIEW_DIR: ${{ runner.temp }}/drawio-review
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: drawio-visual-regression
+          path: ${{ runner.temp }}/drawio-review
+          if-no-files-found: ignore
     env:
       UNDERSTAND_RENDERER_HOME: ${{ github.workspace }}/.renderers/managed
       PROJECT_DOCS_DESKTOP_TESTS: '1'

@@ -22,6 +22,13 @@ class PythonRuntimeTests(unittest.TestCase):
     def test_accepts_python_311(self):
         require_python((3, 11, 0))
 
+    def test_cli_version_error_identifies_the_interpreter_and_recovery(self):
+        with patch("python_runtime.sys.version_info", (3, 9, 6)), self.assertRaises(SystemExit) as stopped:
+            require_python()
+        self.assertIn("python3.11", str(stopped.exception))
+        self.assertIn("3.9.6", str(stopped.exception))
+
+
 
 class EnginePathTests(unittest.TestCase):
     def test_managed_node_fallback_uses_current_pin_without_downgrading_path(self):
@@ -126,6 +133,25 @@ class RendererInstallerTests(unittest.TestCase):
         graphviz = patch.object(RendererInstaller, "_ensure_graphviz")
         graphviz.start()
         self.addCleanup(graphviz.stop)
+
+    def test_doctor_identifies_explicit_archify_and_the_selected_runtime(self):
+        target = self.home / "archify/bin/archify.mjs"
+        target.parent.mkdir(parents=True)
+        target.touch()
+        launcher = self.home / "archify-cli"
+        launcher.symlink_to(target)
+        installer = RendererInstaller(self.home)
+        chrome = "/test/chrome-headless-shell"
+        with patch.dict(os.environ, ARCHIFY_OFFICIAL_CLI=str(launcher)), \
+             patch("install_renderers.find_engine", return_value=str(launcher)), \
+             patch("install_renderers.prepare_runtime"), \
+             patch("install_renderers.shutil.which", return_value="/test/node"), \
+             patch.object(installer, "version", return_value=(3, 3, 4)), \
+             patch.object(installer, "_run", side_effect=("v22.13.1", "ready", chrome)):
+            result = installer.doctor("archify")
+        for expected in (str(launcher), str(target.resolve()), "3.3.4", "ARCHIFY_OFFICIAL_CLI",
+                         "/test/node", "v22.13.1", chrome):
+            self.assertIn(expected, result)
 
     def test_reuses_existing_engine_without_install(self):
         installer = RendererInstaller(self.home)

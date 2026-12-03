@@ -1,0 +1,61 @@
+<mxfile host="Electron">
+  <diagram id="approval" name="审批泳道">
+    <mxGraphModel>
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="lane" value="APPROVAL_LANE 审批泳道" style="swimlane;horizontal=1;startSize=30;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="1">
+          <mxGeometry x="20" y="20" width="800" height="250" as="geometry"/>
+        </mxCell>
+        <mxCell id="submit" value="核对退款原因、订单状态和原始支付凭证" style="rounded=1;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="lane">
+          <mxGeometry x="35" y="70" width="330" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="approve" value="复核金额并登记审批结果" style="rounded=1;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="lane">
+          <mxGeometry x="530" y="70" width="230" height="70" as="geometry"/>
+        </mxCell>
+        <mxCell id="advance" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;" edge="1" parent="lane" source="submit" target="approve">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="return" value="RETURN_FOR_REVIEW" style="edgeStyle=orthogonalEdgeStyle;exitX=0.5;exitY=1;entryX=0.5;entryY=1;endArrow=block;html=0;" edge="1" parent="lane" source="approve" target="submit">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="645" y="205"/>
+              <mxPoint x="200" y="205"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+  <diagram id="dependencies" name="架构回流">
+    <mxGraphModel>
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="gateway" value="REFUND_GATEWAY 支付网关" style="rounded=1;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="1">
+          <mxGeometry x="35" y="45" width="240" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="worker" value="退款任务" style="rounded=1;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="1">
+          <mxGeometry x="360" y="45" width="120" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="ledger" value="账务流水" style="rounded=1;whiteSpace=wrap;fontSize=14;html=0;" vertex="1" parent="1">
+          <mxGeometry x="570" y="45" width="120" height="65" as="geometry"/>
+        </mxCell>
+        <mxCell id="dispatch" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;" edge="1" parent="1" source="gateway" target="worker">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="persist" style="edgeStyle=orthogonalEdgeStyle;exitX=1;exitY=0.5;entryX=0;entryY=0.5;endArrow=block;" edge="1" parent="1" source="worker" target="ledger">
+          <mxGeometry relative="1" as="geometry"/>
+        </mxCell>
+        <mxCell id="callback" value="RECONCILIATION_CALLBACK" style="edgeStyle=orthogonalEdgeStyle;exitX=0.5;exitY=1;entryX=0.5;entryY=1;endArrow=block;html=0;" edge="1" parent="1" source="ledger" target="gateway">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="630" y="200"/>
+              <mxPoint x="155" y="200"/>
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

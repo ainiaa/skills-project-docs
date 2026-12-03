@@ -1,10 +1,20 @@
-"""Checks for uncompressed draw.io source; raster review remains a separate gate."""
+"""Read draw.io pages and inspect supported source geometry."""
 
+import base64
+import binascii
 import math
 import re
 import unicodedata
 import xml.etree.ElementTree as ET
+import zlib
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from urllib.parse import quote, unquote
+
+
+DIAMOND_VERTICES = {(0, .5), (1, .5), (.5, 0), (.5, 1)}
+STRAIGHT_ROUTE_AXIS = {"straight-horizontal": 1, "straight-vertical": 0}
 
 
 def _number(value):
@@ -21,6 +31,11 @@ def _style(value):
 def _unmeasured_label(style):
     return style.get("placeholders") == "1" or style.get("overflow") == "visible" or any(
         key in style for key in ("textRotation", "labelPosition", "verticalLabelPosition", "labelWidth", "horizontal"))
+
+
+def _label_visible(style):
+    opacity = style.get("textOpacity", "100")
+    return style.get("noLabel") != "1" and not re.fullmatch(r"0+(?:\.0*)?%?", opacity.strip())
 
 
 class _Text(HTMLParser):
@@ -127,53 +142,290 @@ def _hits(first, second, box):
     return low < high
 
 
-def _page(model, problems, unchecked):
-    for wrapper in model.iter():
-        cell = wrapper.find("mxCell")
-        if wrapper.tag in {"object", "UserObject"} and cell is not None:
+def _cross(a, b):
+    return a[0] * b[1] - a[1] * b[0]
+
+
+def _delta(a, b):
+    return b[0] - a[0], b[1] - a[1]
+
+
+def _route_vertices(points):
+    vertices = [points[0]]
+    for point in points[1:]:
+        if point == vertices[-1]:
+            continue
+        if len(vertices) > 1:
+            previous, current = _delta(vertices[-2], vertices[-1]), _delta(vertices[-1], point)
+            if _cross(previous, current) == 0 and math.fsum(a * b for a, b in zip(previous, current)) > 0:
+                vertices.pop()
+        vertices.append(point)
+    return vertices
+
+
+def _route_contact(a, b, c, d):
+    """Return a crossing, shared span, or endpoint contact between two nonzero segments."""
+    if any(max(a[i], b[i]) < min(c[i], d[i]) or max(c[i], d[i]) < min(a[i], b[i]) for i in (0, 1)):
+        return None, ()
+    first, second, offset = _delta(a, b), _delta(c, d), _delta(a, c)
+    divisor = _cross(first, second)
+    if divisor:
+        along_first, along_second = _cross(offset, second) / divisor, _cross(offset, first) / divisor
+        if 0 < along_first < 1 and 0 < along_second < 1:
+            return "edge_crossing", ()
+        if 0 <= along_first <= 1 and 0 <= along_second <= 1:
+            point = next(point for fraction, point in (
+                (along_first, a), (along_first - 1, b), (along_second, c), (along_second - 1, d))
+                         if fraction == 0)
+            return "edge_touch", (point,)
+    elif _cross(offset, first) == 0:
+        axis = int(first[0] == 0)
+        left, right = sorted((a, b), key=lambda point: point[axis])
+        other_left, other_right = sorted((c, d), key=lambda point: point[axis])
+        start = max(left, other_left, key=lambda point: point[axis])
+        end = min(right, other_right, key=lambda point: point[axis])
+        if start[axis] < end[axis]:
+            return "edge_overlap", (start, end)
+        if start == end:
+            return "edge_touch", (start,)
+    return None, ()
+
+
+def _flow_route_warnings(routes, cells):
+    routes = {ident: _route_vertices(points) for ident, points in routes.items()}
+    ordered = list(routes)
+    for index, ident in enumerate(ordered):
+        first = routes[ident]
+        for other in ordered[index + 1:]:
+            second = routes[other]
+            shared_legs = set()
+            if first != second:
+                for side, end, leg in (("source", 0, (0, 0)),
+                                       ("target", -1, (len(first) - 2, len(second) - 2))):
+                    terminal = cells[ident].get(side)
+                    if terminal and terminal == cells[other].get(side) and first[end] == second[end]:
+                        shared_legs.add(leg)
+            joined = {first[0], first[-1]} & {second[0], second[-1]}
+            touches, overlaps, crosses = set(), False, False
+            for i, (a, b) in enumerate(zip(first, first[1:])):
+                for j, (c, d) in enumerate(zip(second, second[1:])):
+                    contact, points = _route_contact(a, b, c, d)
+                    if contact == "edge_crossing":
+                        crosses = True
+                    elif contact == "edge_overlap":
+                        if (i, j) in shared_legs:
+                            joined.update(points)
+                        else:
+                            overlaps = True
+                    elif contact == "edge_touch":
+                        touches.update(points)
+            if crosses:
+                yield f"edge_crossing: {ident} crosses {other}"
+            if overlaps:
+                yield f"edge_overlap: {ident} shares a route span with {other}"
+            if touches - joined:
+                yield f"edge_touch: {ident} touches {other} away from a shared endpoint"
+
+
+@dataclass
+class DrawioPage:
+    id: str
+    name: str
+    cells: dict
+    unreadable: str = ""
+    settings: dict = field(default_factory=dict)
+
+
+def _drawio_cells(model):
+    if model.tag != "mxGraphModel":
+        raise ValueError("expected mxGraphModel")
+    roots = model.findall("root")
+    if len(roots) != 1:
+        raise ValueError("expected one draw.io root container")
+    cells = {}
+    for entry in roots[0]:
+        if entry.tag == "mxCell":
+            cell = entry
+        elif entry.tag in {"object", "UserObject"}:
+            wrapped = entry.findall("mxCell")
+            if len(wrapped) != 1:
+                raise ValueError("wrapped draw.io cell must contain one mxCell")
+            cell, wrapper = wrapped[0], entry
             if wrapper.get("id"):
                 cell.set("id", wrapper.get("id"))
             if wrapper.get("label") is not None:
                 cell.set("value", wrapper.get("label"))
-    cells = {cell.get("id"): cell for cell in model.iter("mxCell")}
-    if any(not ident for ident in cells) or len(cells) != len(list(model.iter("mxCell"))):
-        raise ValueError("missing or duplicate cell id")
+            if wrapper.get("placeholders") is not None:
+                cell.set("placeholders", wrapper.get("placeholders"))
+        else:
+            raise ValueError(f"unsupported draw.io root entry: {entry.tag}")
+        ident = cell.get("id")
+        if not ident or ident in cells:
+            raise ValueError("missing or duplicate cell id")
+        cells[ident] = cell
+    if not cells:
+        raise ValueError("draw.io page has no cells")
+    model_roots = []
+    for ident, cell in cells.items():
+        if not cell.get("parent"):
+            model_roots.append(ident)
+        for attribute in ("parent", "source", "target"):
+            reference = cell.get(attribute)
+            if reference and reference not in cells:
+                raise ValueError(f"{ident}: {attribute} references missing cell {reference}")
+    if len(model_roots) != 1 or any(cells[model_roots[0]].get(kind) == "1" for kind in ("edge", "vertex")):
+        raise ValueError("draw.io model must have one structural root cell")
+    connected = set(model_roots)
+    for ident in cells:
+        pending = set()
+        while ident not in connected:
+            if ident in pending:
+                raise ValueError(f"{ident}: cyclic parent")
+            pending.add(ident)
+            ident = cells[ident].get("parent")
+        connected.update(pending)
+    return cells
+
+
+def read_drawio_pages(xml):
+    root = ET.fromstring(xml)
+    if root.tag == "mxGraphModel":
+        return [DrawioPage("0", "1", _drawio_cells(root), settings=root.attrib)]
+    if root.tag != "mxfile":
+        raise ValueError("expected mxfile or mxGraphModel")
+    pages, ids = [], set()
+    for index, page in enumerate(root.findall("diagram")):
+        ident = page.get("id") or str(index)
+        name = page.get("name") or ident
+        if ident in ids:
+            raise ValueError(f"duplicate draw.io page id: {ident}")
+        ids.add(ident)
+        model = page.find("mxGraphModel")
+        if model is None:
+            try:
+                payload = base64.b64decode("".join((page.text or "").split()), validate=True)
+                inflater = zlib.decompressobj(-zlib.MAX_WBITS)
+                limit = 32 * 1024 * 1024
+                data = inflater.decompress(payload, limit + 1)
+                if len(data) > limit or not inflater.eof or inflater.unused_data:
+                    raise ValueError("invalid or oversized compressed model")
+                encoded = data.decode("ascii")
+                if re.search(r"%(?![0-9a-fA-F]{2})", encoded):
+                    raise ValueError("invalid percent encoding in compressed model")
+                model = ET.fromstring(unquote(encoded, errors="strict"))
+            except (binascii.Error, zlib.error, UnicodeError, ET.ParseError, ValueError) as error:
+                pages.append(DrawioPage(ident, name, {}, str(error)))
+                continue
+        try:
+            cells = _drawio_cells(model)
+        except ValueError as error:
+            raise ValueError(f"page {name}: {error}") from error
+        pages.append(DrawioPage(ident, name, cells, settings=model.attrib))
+    if not pages:
+        raise ValueError("draw.io document has no pages")
+    return pages
+
+
+def drawio_visible_cells(page):
+    cells = page.cells
+    visible = {}
+    for ident in cells:
+        chain = []
+        current = ident
+        while current and current not in visible:
+            chain.append(current)
+            current = cells[current].get("parent")
+        for current in reversed(chain):
+            cell = cells[current]
+            parent = cell.get("parent")
+            visible[current] = cell.get("visible") != "0" and (
+                not parent or visible[parent] and cells[parent].get("collapsed") != "1")
+    return {ident: cell for ident, cell in cells.items() if visible[ident]}
+
+
+def drawio_material(pages, *, flow_only=False, visible_only=False):
+    items = {}
+    for page in pages:
+        if page.unreadable:
+            raise ValueError(f"page {page.name}: cannot inspect compressed model: {page.unreadable}")
+        cells = drawio_visible_cells(page) if visible_only else page.cells
+        for ident, cell in cells.items():
+            tokens = cell.get("style", "").split(";")
+            if flow_only and ("container=1" in tokens or "swimlane" in tokens or "shape=swimlane" in tokens
+                              or cell.get("data-diagram-role") == "lifeline"):
+                continue
+            if (cell.get("vertex") == "1" or cell.get("edge") == "1") and "text" not in tokens:
+                ref = (f"cell:{ident}" if len(pages) == 1 else
+                       f"page:{quote(page.id, safe='')}:cell:{quote(ident, safe='')}")
+                items[ref] = (ident, ET.tostring(cell, encoding="unicode").rstrip())
+    return items
+
+
+def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
+    cells = drawio_visible_cells(page)
     if not any(cell.get("vertex") == "1" or cell.get("edge") == "1" for cell in cells.values()):
+        if any(cell.get("vertex") == "1" or cell.get("edge") == "1" for cell in page.cells.values()):
+            problems.append("no visible diagram vertices or edges to export")
+            return
         unchecked.append("no diagram vertices or edges to inspect")
     vertices, labels, routes = {}, {}, {}
     styles = {ident: _style(cell.get("style", "")) for ident, cell in cells.items()}
+    diamonds = {
+        ident for ident, cell in cells.items()
+        if flow_layout and cell.get("vertex") == "1"
+        and (styles[ident].get("shape") == "rhombus" or
+             ("rhombus" in cell.get("style", "").split(";") and "shape" not in styles[ident]))
+    }
+    decision_branches = Counter(cell.get("source") for cell in cells.values()
+                                if cell.get("edge") == "1" and cell.get("source") in diamonds)
+    children = defaultdict(list)
+    for ident, cell in cells.items():
+        children[cell.get("parent")].append(ident)
+    geometry = {ident: cell.find("mxGeometry") for ident, cell in cells.items()}
+    boxes, uncertain = {}, {}
 
-    def uncertain_geometry(ident, active=()):
-        if ident in active:
-            raise ValueError(f"{ident}: cyclic parent")
-        cell = cells[ident]
-        geometry = cell.find("mxGeometry")
-        if ((geometry is not None and geometry.get("relative") == "1") or
-                any(styles[ident].get(key, "0") != "0" for key in ("rotation", "flipH", "flipV"))):
-            return True
-        if (styles[ident].get("shape", "rectangle") not in {"rectangle", "swimlane"} or
-                any(token and "=" not in token and token not in {"text", "swimlane", "group"}
-                    for token in cell.get("style", "").split(";")) or
-                geometry is not None and any(_number(geometry.get(key, "0")) == 0 for key in ("width", "height"))):
-            return True
-        parent = cell.get("parent")
-        return parent in cells and cells[parent].get("vertex") == "1" and uncertain_geometry(parent, (*active, ident))
+    def vertex_parent(ident):
+        parent = cells[ident].get("parent")
+        return parent if parent in cells and cells[parent].get("vertex") == "1" else None
 
-    def rectangle(ident, active=()):
-        if ident in active:
-            raise ValueError(f"{ident}: cyclic parent")
-        cell = cells[ident]
-        geometry = cell.find("mxGeometry")
-        if geometry is None or geometry.get("relative") == "1":
+    def fill_ancestors(ident, cache, compute):
+        pending = []
+        current = ident
+        while current is not None and current not in cache:
+            pending.append(current)
+            current = vertex_parent(current)
+        for current in reversed(pending):
+            cache[current] = compute(current, cache.get(vertex_parent(current)))
+
+    def inspect(ident, parent_uncertain):
+        if parent_uncertain:
+            return True
+        shape_geometry = geometry[ident]
+        return ((shape_geometry is not None and shape_geometry.get("relative") == "1")
+                or any(styles[ident].get(key, "0") != "0" for key in ("rotation", "flipH", "flipV"))
+                or (ident not in diamonds and styles[ident].get("shape", "rectangle") not in {"rectangle", "swimlane"})
+                or any(token and "=" not in token and token not in {"text", "swimlane", "group"}
+                       and not (token == "rhombus" and ident in diamonds)
+                       for token in cells[ident].get("style", "").split(";"))
+                or shape_geometry is not None and any(_number(shape_geometry.get(key, "0")) == 0
+                                                      for key in ("width", "height")))
+
+    def uncertain_geometry(ident):
+        fill_ancestors(ident, uncertain, inspect)
+        return uncertain[ident]
+
+    def absolute_box(ident, origin):
+        shape_geometry = geometry[ident]
+        if shape_geometry is None or shape_geometry.get("relative") == "1":
             raise ValueError(f"{ident}: missing or relative vertex geometry")
-        box = tuple(_number(geometry.get(key, "0")) for key in ("x", "y", "width", "height"))
+        box = tuple(_number(shape_geometry.get(key, "0")) for key in ("x", "y", "width", "height"))
         if box[2] <= 0 or box[3] <= 0:
             raise ValueError(f"{ident}: width and height must be positive")
-        parent = cell.get("parent")
-        if parent in cells and cells[parent].get("vertex") == "1":
-            origin = rectangle(parent, (*active, ident))
-            box = (box[0] + origin[0], box[1] + origin[1], *box[2:])
-        return box
+        return (box[0] + origin[0], box[1] + origin[1], *box[2:]) if origin else box
+
+    def rectangle(ident):
+        fill_ancestors(ident, boxes, absolute_box)
+        return boxes[ident]
 
     def label(ident, value, style, box):
         if (_unmeasured_label(style) or cells[ident].get("placeholders") == "1" or
@@ -197,23 +449,28 @@ def _page(model, problems, unchecked):
                       box[3] - bottom - height if style.get("verticalAlign") == "bottom" else (box[3] - height) / 2)
         labels[ident] = (x, y, width, height)
 
-    page_width, page_height = (_number(model.get(key, "0")) for key in ("pageWidth", "pageHeight"))
+    page_width, page_height = (_number(page.settings.get(key, "0")) for key in ("pageWidth", "pageHeight"))
     for ident, cell in cells.items():
         if cell.get("vertex") != "1":
             continue
+        style = styles[ident]
+        image = unquote(style.get("image", "")).strip().casefold()
+        if image.startswith(("https://", "http://", "//")):
+            unchecked.append(f"{ident}: external image availability is unverified; inspect the exported image")
         if uncertain_geometry(ident):
             unchecked.append(f"{ident}: relative/transformed/unsupported geometry needs image review")
             continue
         box = rectangle(ident)
-        style = styles[ident]
         if page_width > 0 and page_height > 0 and (
                 box[0] < 0 or box[1] < 0 or box[0] + box[2] > page_width or box[1] + box[3] > page_height):
             unchecked.append(f"{ident}: outside page guides; verify exported bounds")
+        if ident in diamonds:
+            unchecked.append(f"{ident}: diamond outline and label need exported image review")
+            continue
         swimlane = "swimlane" in cell.get("style", "").split(";") or style.get("shape") == "swimlane"
         container = swimlane or style.get("container") == "1" or any(
-            c.get("parent") == ident and c.get("vertex") == "1" and
-            c.find("mxGeometry") is not None and c.find("mxGeometry").get("relative") != "1"
-            for c in cells.values())
+            cells[child].get("vertex") == "1" and geometry[child] is not None
+            and geometry[child].get("relative") != "1" for child in children[ident])
         if container and not (swimlane or style.get("container") == "1"):
             unchecked.append(f"{ident}: parent role is ambiguous; verify group/node bounds")
         text_only = "text" in cell.get("style", "").split(";")
@@ -221,10 +478,37 @@ def _page(model, problems, unchecked):
                             for key in ("fillColor", "strokeColor"))
         if not container and not invisible_box:
             vertices[ident] = box
-        if swimlane and cell.get("value"):
-            unchecked.append(f"{ident}: swimlane header needs image review")
-        elif cell.get("value"):
-            label(ident, cell.get("value"), style, box)
+        if cell.get("value") and _label_visible(style):
+            if swimlane:
+                unchecked.append(f"{ident}: swimlane header needs image review")
+            else:
+                label(ident, cell.get("value"), style, box)
+
+    min_gap = 16 if flow_layout else 0
+    for siblings in children.values():
+        candidates = [ident for ident in siblings if ident in vertices and
+                      "text" not in cells[ident].get("style", "").split(";")]
+        if len(candidates) < 2:
+            continue
+        span = [max(vertices[ident][axis] for ident in candidates) - min(vertices[ident][axis] for ident in candidates)
+                for axis in (0, 1)]
+        axis = int(span[1] > span[0])
+        ordered = sorted(candidates, key=lambda ident: vertices[ident][axis])
+        for i, ident in enumerate(ordered):
+            box = vertices[ident]
+            for j in range(i + 1, len(ordered)):
+                other = ordered[j]
+                candidate = vertices[other]
+                if candidate[axis] >= box[axis] + box[axis + 2] + min_gap:
+                    break
+                if _overlap(box, candidate):
+                    finding = f"node_overlap: {ident} overlaps {other}"
+                    (problems if flow_layout else unchecked).append(finding)
+                    break
+                gaps = [max(box[k] - candidate[k] - candidate[k + 2], candidate[k] - box[k] - box[k + 2])
+                        for k in (0, 1)]
+                if min(gaps) < 0 <= max(gaps) < min_gap:
+                    layout_warnings.append(f"node_spacing: {ident} and {other} have a {max(gaps):g}-unit gap")
 
     for ident, cell in cells.items():
         if cell.get("edge") != "1":
@@ -233,9 +517,12 @@ def _page(model, problems, unchecked):
             unchecked.append(f"{ident}: sequence lifeline needs notation/image review")
             continue
         style = styles[ident]
-        geometry = cell.find("mxGeometry")
-        if geometry is None:
+        edge_geometry = geometry[ident]
+        if edge_geometry is None:
             raise ValueError(f"{ident}: missing edge geometry")
+        if any(cell.get(side) and cell.get(side) not in cells for side in ("source", "target")):
+            unchecked.append(f"{ident}: hidden terminal needs exported image review")
+            continue
         parent = cells.get(cell.get("parent"))
         if parent is not None and parent.get("vertex") == "1":
             unchecked.append(f"{ident}: nested edge coordinates need image review")
@@ -254,14 +541,18 @@ def _page(model, problems, unchecked):
         endpoints = []
         for side, prefix, key in (("source", "exit", "sourcePoint"), ("target", "entry", "targetPoint")):
             terminal = cell.get(side)
-            point = geometry.find(f"mxPoint[@as='{key}']")
+            point = edge_geometry.find(f"mxPoint[@as='{key}']")
             if terminal in cells and all(prefix + axis in style for axis in ("X", "Y")):
                 x, y, width, height = rectangle(terminal)
                 px, py = (_number(style[prefix + axis]) for axis in ("X", "Y"))
-                if style.get(prefix + "Perimeter") != "0" and not (
-                        0 <= px <= 1 and 0 <= py <= 1 and (px in (0, 1) or py in (0, 1))):
+                fixed_perimeter = ((px, py) in DIAMOND_VERTICES
+                                   if terminal in diamonds else
+                                   0 <= px <= 1 and 0 <= py <= 1 and (px in (0, 1) or py in (0, 1)))
+                if style.get(prefix + "Perimeter") != "0" and not fixed_perimeter:
                     unchecked.append(f"{ident}: projected perimeter port needs image review")
                     break
+                if 2 <= decision_branches[terminal] <= 3 and (px, py) not in DIAMOND_VERTICES:
+                    layout_warnings.append(f"decision_port: {ident} meets {terminal} away from a diamond vertex")
                 endpoints.append((x + width * px, y + height * py))
             elif point is not None:
                 endpoints.append((_number(point.get("x", "0")), _number(point.get("y", "0"))))
@@ -271,11 +562,22 @@ def _page(model, problems, unchecked):
         if len(endpoints) != 2:
             continue
         points = [endpoints[0], *[(_number(p.get("x", "0")), _number(p.get("y", "0")))
-                                  for p in geometry.findall("Array[@as='points']/mxPoint")], endpoints[1]]
+                                  for p in edge_geometry.findall("Array[@as='points']/mxPoint")], endpoints[1]]
         if all(point == points[0] for point in points):
             unchecked.append(f"{ident}: zero-length route needs image review")
             continue
         routes[ident] = points
+        axis = STRAIGHT_ROUTE_AXIS.get(cell.get("data-flow-route")) if flow_layout else None
+        if axis is not None:
+            terminals = [cell.get(side) for side in ("source", "target")]
+            centers = [rectangle(terminal) for terminal in terminals if terminal in cells]
+            if len(centers) == 2 and not math.isclose(
+                    centers[0][axis] + centers[0][axis + 2] / 2,
+                    centers[1][axis] + centers[1][axis + 2] / 2, rel_tol=0, abs_tol=1e-6):
+                layout_warnings.append(f"route_alignment: {ident} has misaligned terminal centers")
+            if len(_route_vertices(points)) != 2 or not math.isclose(
+                    points[0][axis], points[-1][axis], rel_tol=0, abs_tol=1e-6):
+                layout_warnings.append(f"edge_detour: {ident} does not follow its declared straight route")
         if page_width > 0 and page_height > 0 and any(
                 not (0 <= x <= page_width and 0 <= y <= page_height) for x, y in points):
             unchecked.append(f"{ident}: route outside page guides; verify exported bounds")
@@ -283,16 +585,22 @@ def _page(model, problems, unchecked):
             if other not in {cell.get("source"), cell.get("target")} and any(
                     _hits(a, b, box) for a, b in zip(points, points[1:])):
                 problems.append(f"edge_node: {ident} intersects {other}")
-        if not cell.get("value"):
+        if not cell.get("value") or not _label_visible(style):
             continue
-        if (_unmeasured_label(style) or geometry.get("relative") != "1" or
-                any(_number(geometry.get(key, "0")) != 0 for key in ("x", "y")) or
-                geometry.find("mxPoint[@as='offset']") is not None):
+        if (_unmeasured_label(style) or edge_geometry.get("relative") != "1" or
+                edge_geometry.find("mxPoint[@as='offset']") is not None):
             unchecked.append(f"{ident}: noncentral edge label needs image review")
             continue
-        lengths = [math.dist(a, b) for a, b in zip(points, points[1:])]
-        remaining = sum(lengths) / 2
-        for a, b, length in zip(points, points[1:], lengths):
+        label_x, label_y = (_number(edge_geometry.get(key, "0")) for key in ("x", "y"))
+        inline_label = (flow_layout and style.get("labelBackgroundColor", "none").lower()
+                        not in {"", "none", "transparent"} and label_y == 0 and -1 <= label_x <= 1)
+        if (label_x != 0 or label_y != 0) and not inline_label:
+            unchecked.append(f"{ident}: noncentral edge label needs image review")
+            continue
+        label_route = _route_vertices(points)
+        lengths = [math.dist(a, b) for a, b in zip(label_route, label_route[1:])]
+        remaining = sum(lengths) * (1 + label_x) / 2
+        for index, (a, b, length) in enumerate(zip(label_route, label_route[1:], lengths)):
             if remaining <= length and length:
                 center = tuple(a[i] + (b[i] - a[i]) * remaining / length for i in (0, 1))
                 width, height, unsupported = _text_size(cell.get("value"), style, float("inf"))
@@ -300,14 +608,29 @@ def _page(model, problems, unchecked):
                     unchecked.append(f"{ident}: rich HTML needs exported image review")
                 else:
                     labels[ident] = (center[0] - width / 2, center[1] - height / 2, width, height)
+                    if inline_label:
+                        dx, dy = _delta(a, b)
+                        half_span = (abs(dx) * width + abs(dy) * height) / (2 * length)
+                        start = (_number(style.get("startSize", "6")) if index == 0
+                                 and style.get("startArrow", "none") not in {"", "none"} else 0)
+                        end = (_number(style.get("endSize", "6")) if index == len(lengths) - 1
+                               and style.get("endArrow", "classic") not in {"", "none"} else 0)
+                        if min(remaining - start, length - remaining - end) - half_span < 5:
+                            layout_warnings.append(
+                                f"edge_label_clearance: {ident} needs more visible line before and after the label")
                 break
             remaining -= length
 
-    for index, (ident, box) in enumerate(labels.items()):
+    if flow_layout:
+        layout_warnings.extend(_flow_route_warnings(routes, cells))
+
+    label_items = list(labels.items())
+    for index, (ident, box) in enumerate(label_items):
         for other, node in vertices.items():
             if ident != other and _overlap(box, node):
                 problems.append(f"label_node: {ident} overlaps {other}")
-        for other, second in list(labels.items())[index + 1:]:
+        for j in range(index + 1, len(label_items)):
+            other, second = label_items[j]
             if _overlap(box, second):
                 problems.append(f"label_overlap: {ident} overlaps {other}")
         for other, points in routes.items():
@@ -317,27 +640,23 @@ def _page(model, problems, unchecked):
                 problems.append(f"label_edge: {ident} intersects {other}")
 
 
-def check_drawio_quality(xml):
-    problems, unchecked = [], []
+def check_drawio_quality(xml, *, pages=None, flow_layout=False):
+    problems, unchecked, layout_warnings = [], [], []
     try:
-        root = ET.fromstring(xml)
-        models = [root] if root.tag == "mxGraphModel" else root.findall(".//mxGraphModel")
-        if not models:
-            unchecked.append("no uncompressed mxGraphModel; export uncompressed XML before checking")
-        for page in root.iter("diagram"):
-            if page.find("mxGraphModel") is None:
-                unchecked.append(f"page {page.get('name', page.get('id', '?'))}: no uncompressed model")
-        for index, model in enumerate(models):
-            page_problems, page_unchecked = [], []
-            if not list(model.iter("mxCell")):
-                raise ValueError("draw.io page has no cells")
-            _page(model, page_problems, page_unchecked)
-            parent = next((d for d in root.iter("diagram") if model in list(d)), None)
-            name = parent.get("name", str(index + 1)) if parent is not None else str(index + 1)
-            problems.extend(f"page {name}: {p}" for p in page_problems)
-            unchecked.extend(f"page {name}: {p}" for p in page_unchecked)
+        for page in read_drawio_pages(xml) if pages is None else pages:
+            if page.unreadable:
+                unchecked.append(f"page {page.name}: cannot inspect compressed model: {page.unreadable}")
+                continue
+            page_problems, page_unchecked, page_warnings = [], [], []
+            _page(page, page_problems, page_unchecked, page_warnings, flow_layout=flow_layout)
+            problems.extend(f"page {page.name}: {p}" for p in page_problems)
+            unchecked.extend(f"page {page.name}: {p}" for p in page_unchecked)
+            layout_warnings.extend(f"page {page.name}: {p}" for p in page_warnings)
     except (ET.ParseError, ValueError, KeyError, TypeError) as error:
         problems.append(f"invalid draw.io geometry: {error}")
-    return {"status": "fail" if problems else "partial" if unchecked else "pass",
-            "problems": problems, "unchecked": unchecked,
-            "textMeasurement": "estimated", "visualReview": "required"}
+    result = {"status": "fail" if problems else "partial" if unchecked or layout_warnings else "pass",
+              "problems": problems, "unchecked": unchecked,
+              "textMeasurement": "estimated", "visualReview": "required"}
+    if flow_layout:
+        result["layoutWarnings"] = layout_warnings
+    return result

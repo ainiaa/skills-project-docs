@@ -32,6 +32,34 @@ def record():
 
 
 class RecordTests(unittest.TestCase):
+    def test_long_dependency_chain_propagates_review_without_repeated_lookups(self):
+        lookups = 0
+
+        class ArtifactId(str):
+            def __hash__(self):
+                nonlocal lookups
+                lookups += 1
+                return super().__hash__()
+
+        original = record()
+        template = original['artifacts'][0]
+        keys = [ArtifactId(f'artifact-{index:03d}') for index in range(256)]
+        original['branches'][0].update(required=[keys[-1]])
+        original['artifacts'] = [
+            dict(template, id=key, status='in_progress', evidence=[],
+                 depends_on=[{'id': keys[index - 1], 'version': 1}] if index else [])
+            for index, key in enumerate(keys)
+        ]
+        original['artifacts'][0]['evidence'].append(dict(
+            template['evidence'][0], result='failed', subject={'id': keys[0], 'version': 1}))
+
+        result = check_record(original)
+
+        self.assertTrue(result['valid'], result['errors'])
+        self.assertEqual(len(result['needs_review']), len(keys))
+        self.assertEqual(result['needs_review'][-1], {'id': keys[-1], 'reasons': ['upstream needs review']})
+        self.assertLess(lookups, 80 * len(keys))
+
     @unittest.skipUnless(os.name=='posix','POSIX advisory lock cleanup')
     def test_guard_cleanup_failure_does_not_leak_the_advisory_lock(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -44,11 +72,43 @@ class RecordTests(unittest.TestCase):
                     failed=True;raise OSError('simulated cleanup failure')
                 return unlink(target,*args,**kwargs)
             with patch('lifecycle_record.Path.unlink',new=fail_once):
-                with self.assertRaises(OSError):update_record(path,candidate,1)
+                warnings = update_record(path,candidate,1)
+            self.assertIn("simulated cleanup failure", warnings[0])
             self.assertEqual(json.loads(path.read_text()),candidate)
             next_record=copy.deepcopy(candidate);next_record.update(revision=3,owner='next-owner')
             update_record(path,next_record,2)
             self.assertEqual(json.loads(path.read_text()),next_record)
+
+    @unittest.skipUnless(os.name == "posix", "POSIX advisory lock cleanup")
+    def test_cli_acknowledges_the_committed_revision_after_guard_cleanup_fails(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from lifecycle_record import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            current, proposed = root / "record.json", root / "candidate.json"
+            original = record()
+            candidate = {**original, "revision": 2, "owner": "next-owner"}
+            current.write_text(json.dumps(original))
+            proposed.write_text(json.dumps(candidate))
+            unlink = Path.unlink
+
+            def fail_guard(path, *args, **kwargs):
+                if path == root / "record.json.lock":
+                    raise PermissionError("injected guard cleanup failure")
+                return unlink(path, *args, **kwargs)
+
+            stdout = StringIO()
+            argv = ["lifecycle_record.py", "--record", str(current), "--candidate", str(proposed), "--expected-revision", "1"]
+            with patch.object(sys, "argv", argv), patch.object(Path, "unlink", fail_guard), redirect_stdout(stdout):
+                status = main()
+            report = json.loads(stdout.getvalue())
+            self.assertEqual(json.loads(current.read_text()), candidate)
+            self.assertEqual(status, 0, report)
+            self.assertTrue(report["updated"])
+            self.assertEqual(report["record_revision"], 2)
+            self.assertIn("injected guard cleanup failure", report["cleanup_warnings"][0])
 
     def test_equivalent_time_representations_cannot_rebind_an_observation(self):
         instants = [('2026-10-31T10:00:00+08:00', '2026-10-31T02:00:00Z'),
@@ -122,6 +182,86 @@ class RecordTests(unittest.TestCase):
                     self.assertEqual(path.read_bytes(), before)
                     self.assertFalse(path.with_name(path.name + '.rev-2.json').exists())
                 self.assertFalse(path.with_name(path.name + '.lock').exists())
+
+    def test_history_normalizes_each_distinct_observation_timestamp_once(self):
+        from lifecycle_record import _observation_time
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'record.json'
+            current = record()
+            for revision in range(1, 13):
+                snapshot = path.with_name(f'{path.name}.rev-{revision}.json')
+                snapshot.write_text(json.dumps(dict(current, revision=revision)))
+            current['revision'] = 13
+            distinct_time = '2026-10-31T11:00:00+08:00'
+            current['artifacts'][0]['evidence'].append(dict(current['artifacts'][0]['evidence'][0], at=distinct_time))
+            path.write_text(json.dumps(current))
+            candidate = dict(current, revision=14)
+
+            with patch('lifecycle_record._observation_time', wraps=_observation_time) as normalized:
+                update_record(path, candidate, 13)
+
+            self.assertCountEqual([call.args[0] for call in normalized.call_args_list],
+                                  ['2026-10-31T10:00:00+08:00', distinct_time])
+            self.assertEqual(json.loads(path.read_text()), candidate)
+
+    def test_candidate_rejects_conflicting_new_observations_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'record.json'
+            original = record()
+            path.write_text(json.dumps(original))
+            candidate = copy.deepcopy(original)
+            candidate['revision'] = 2
+            evidence = candidate['artifacts'][0]['evidence']
+            future = dict(evidence[0], at='2026-10-31T10:10:00+08:00', build='first')
+            conflict = dict(future, at='2026-10-31T02:10:00Z', build='second')
+            evidence.extend((future, conflict))
+            with self.assertRaisesRegex(ValueError, 'candidate.*conflicting observations'):
+                update_record(path, candidate, 1)
+            self.assertEqual(json.loads(path.read_text()), original)
+            self.assertFalse(path.with_name('record.json.rev-1.json').exists())
+
+            # A genuinely later observation is still accepted.
+            conflict['at'] = '2026-10-31T02:10:00.0000001Z'
+            update_record(path, candidate, 1)
+            self.assertEqual(json.loads(path.read_text()), candidate)
+
+    def test_read_only_check_marks_conflicting_passes_without_blocking_recovery(self):
+        original = record()
+        evidence = original['artifacts'][0]['evidence']
+        evidence[0]['build'] = 'alpha'
+        evidence.append(dict(evidence[0], at='2026-10-31T02:00:00Z', build='beta'))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'record.json'
+            contents = json.dumps(original)
+            path.write_text(contents)
+            result = subprocess.run([sys.executable, str(ROOT / 'scripts/lifecycle_record.py'), '--record', str(path)],
+                                    capture_output=True, text=True)
+            report = json.loads(result.stdout)
+            self.assertTrue(report['valid'])
+            self.assertEqual(report['branches']['feature'], 'needs_review')
+            self.assertEqual(result.returncode, 1, report)
+            issue = next(item for item in report['needs_review'] if item['id'] == 'issue')
+            self.assertIn('conflicting observations', issue['reasons'])
+            self.assertEqual(path.read_text(), contents)
+
+    def test_legacy_conflict_can_be_recovered_by_recording_a_new_artifact_version(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'record.json'
+            original = record()
+            original['artifacts'] = original['artifacts'][:1]
+            original['branches'][0].update(route='guidance', required=['issue'])
+            node = original['artifacts'][0]
+            prior = node['evidence'][0]
+            node['evidence'].append(dict(prior, result='failed'))
+            path.write_text(json.dumps(original))
+            candidate = copy.deepcopy(original)
+            candidate['revision'] = 2
+            candidate['artifacts'][0].update(version=2, evidence=[dict(
+                prior, at='2026-10-31T11:00:00+08:00', subject={'id': 'issue', 'version': 2})])
+            update_record(path, candidate, 1)
+            self.assertEqual(json.loads(path.read_text()), candidate)
+            self.assertEqual(json.loads(path.with_name('record.json.rev-1.json').read_text()), original)
 
     def test_intermediate_save_does_not_allow_rebinding_historical_failure(self):
         with tempfile.TemporaryDirectory() as directory:

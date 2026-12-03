@@ -97,6 +97,32 @@ class ArchifyNativeTypesTest(unittest.TestCase):
                 _, problems = _validate_source_manifest(self.manifest, self.repo, source, "archify", kind)
                 self.assertEqual(problems, [])
 
+    @unittest.skipUnless(ARCHIFY and OFFICIAL_REQUESTED, "official Archify CLI is not configured")
+    def test_native_archify_provenance_matches_published_paths_on_first_and_repeat_delivery(self):
+        source = self.root / 'tree.json'
+        source.write_bytes((EXAMPLES / OFFICIAL_EXAMPLES['tree']).read_bytes())
+        output = self.output / 'tree'
+        html = output / 'diagram.archify.html'
+        sidecar = output / 'diagram.archify.delivery.json'
+        previous = None
+        for version in ('first', 'replacement'):
+            with self.subTest(version=version):
+                candidate = json.loads(source.read_text())
+                candidate['meta']['title'] = version
+                source.write_text(json.dumps(candidate))
+                rendered = self.render('tree', source, ARCHIFY)
+                self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+                receipt = json.loads(rendered.stdout)
+                checked = subprocess.run([ARCHIFY, 'check', str(html), '--json', '--require-provenance'],
+                                         capture_output=True, text=True, timeout=30)
+                self.assertEqual(checked.returncode, 0, checked.stdout + checked.stderr)
+                self.assertIn(str(sidecar), receipt['artifacts'])
+                provenance = json.loads(sidecar.read_text())
+                self.assertEqual(Path(provenance['input']), output / 'diagram.archify.json')
+                self.assertEqual(Path(provenance['output']), html)
+                self.assertNotEqual(previous, provenance['receiptId'])
+                previous = provenance['receiptId']
+
     def test_every_omitted_material_item_is_rejected(self):
         for kind in NEW_TYPES:
             source, manifest = self.fixture(kind)
@@ -321,7 +347,10 @@ class ArchifyNativeTypesTest(unittest.TestCase):
                 receipt = json.loads(result.stdout)
                 self.assertEqual(receipt["diagramType"], kind)
                 self.assertEqual(receipt["officialCheck"], "pass")
-                self.assertEqual(receipt["exportCheck"], "pass")
+                checks = receipt["exportReadChecks"]
+                self.assertEqual(set(checks), {f"diagram.archify.{fmt}" for fmt in ("jpg", "pdf", "webp", "webm")})
+                self.assertEqual(receipt["exportCheck"],
+                                 "partial" if any(item["status"] == "unverified" for item in checks.values()) else "pass")
                 self.assertEqual(receipt["sourceEvidence"], "not_checked")
                 self.assertTrue((self.output / kind / "diagram.archify.html").is_file())
                 svg = (self.output / kind / "diagram.archify.svg").read_text()

@@ -11,3 +11,5 @@ skills/project-docs-product/assets/examples/access-request/evidence/
 
 # Local code indexes are not distributable skill assets.
 .codegraph/
+
+/post-to-wechat/

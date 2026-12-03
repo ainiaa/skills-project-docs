@@ -64,7 +64,7 @@
 
 `semantic-regressions.json` 冻结删除入口与条件税号的六个语义对照：等义表达、规则遗漏、反向规则各一份。反例保留原信号词，正例使用不同表述；交评判者时匿名打乱、隐藏期望标签。`semantic-regressions-reviewed.json` 保存一次真实独立判读，确定性测试复放这些判断，防止发布门禁重新退化为词匹配或忽略失败判断；它不证明之后每次模型判读都可靠。仅当评判依据或受影响路径改变时再执行该小组，不默认重跑生成全套或自动修Skill。
 
-发布前运行组合检查：`python3 scripts/product_behavior_eval.py --release --report <behavior.json> --artifacts <artifacts.json>`。两份报告必须同时通过当前身份与冻结样本检查，成品还须有当前逐规则独立复核；缺失返回 `uncovered`，非法或陈旧返回 `invalid`，均为非零退出码。保留报告生成时的上游目录，在同一执行环境验证；不搬移报告后重写其依赖身份。测试夹具只验证门禁行为，不作为真实模型观察。普通 CI 执行 `.coveragerc` 声明的四个 Product 模块 90% 行覆盖率门槛，仍不代表模型、真人、浏览器或整个仓库的质量通过。
+发布前运行组合检查：`python3 scripts/product_behavior_eval.py --release --report <behavior.json> --artifacts <artifacts.json>`。两份报告必须同时通过当前身份与冻结样本检查，成品还须有当前逐规则独立复核；缺失返回 `uncovered`，非法或陈旧返回 `invalid`，均为非零退出码。保留报告生成时的上游目录，在同一执行环境验证；不搬移报告后重写其依赖身份。测试夹具只验证门禁行为，不作为真实模型观察。普通 CI 按[统一检查命令](../../../docs/00_standards/test-commands.yml)执行 `.coveragerc` 声明的 Product 与 Lifecycle 模块，行覆盖率门槛为 90%。模型、真人和浏览器单独验收。
 - PRD结构用`validate_product_doc.py`；完整原型复用`product_bundle.py`、`product_browser.mjs`及退款/资源权限申请示例的自有旅程。PRD插图、某样例旅程与任意新完整原型分别报告，不互相冒充覆盖。
 
 不为普通文档建立打分、状态机或新工具链。报告只列实际样本、次数、发现、修订与剩余缺口；测试、模型复核、浏览器及真人结果分开记录。

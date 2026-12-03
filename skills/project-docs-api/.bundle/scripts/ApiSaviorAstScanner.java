@@ -27,6 +27,7 @@ import javax.tools.JavaFileObject;
 import javax.tools.StandardJavaFileManager;
 import javax.tools.ToolProvider;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -51,6 +52,8 @@ public final class ApiSaviorAstScanner {
     private static final Map<String, String> MAPPING_METHODS = mappingMethods();
 
     private final Map<String, TypeInfo> types = new LinkedHashMap<>();
+    private final Map<String, Path> typeFiles = new HashMap<>();
+    private final Set<String> ambiguousTypes = new HashSet<>();
     private final List<Endpoint> endpoints = new ArrayList<>();
     private final Set<String> selectedControllers;
     private final Map<String, List<String>> composedMappingMethods = new HashMap<>();
@@ -87,6 +90,12 @@ public final class ApiSaviorAstScanner {
             }
             for (CompilationUnitTree unit : units) {
                 scanner.scan(unit);
+            }
+            if (!scanner.ambiguousTypes.isEmpty()) {
+                scanner.ambiguousTypes.stream().sorted()
+                        .forEach(name -> System.err.println("ambiguous Java type: " + name));
+                System.err.println("Narrow --source or select Controllers in their Gradle projects.");
+                System.exit(2);
             }
             scanner.resolveReferences();
             System.out.print(scanner.json());
@@ -143,6 +152,11 @@ public final class ApiSaviorAstScanner {
         }
         String packageName = unit.getPackageName() == null ? "" : unit.getPackageName().toString();
         String qualifiedName = qualifiedName(packageName, path);
+        Path source = Paths.get(unit.getSourceFile().toUri()).toAbsolutePath().normalize();
+        Path previous = typeFiles.putIfAbsent(qualifiedName, source);
+        if (previous != null && !previous.equals(source)) {
+            ambiguousTypes.add(qualifiedName);
+        }
         List<String> imports = unit.getImports().stream()
                 .map(ImportTree::getQualifiedIdentifier).map(Object::toString).collect(Collectors.toList());
         TypeInfo type = new TypeInfo(typeName, qualifiedName, packageName, imports,
@@ -1157,6 +1171,7 @@ public final class ApiSaviorAstScanner {
             property(output, "id", type.id).append(',');
             property(output, "name", type.name).append(',');
             property(output, "qualified_name", type.qualifiedName).append(',');
+            property(output, "source_file", typeFiles.get(type.qualifiedName).toString()).append(',');
             property(output, "parent", type.parent).append(",\"fields\":[");
             appendFields(output, entry.getValue().fields);
             output.append("],\"parent_schema_id\":");
@@ -1364,7 +1379,10 @@ public final class ApiSaviorAstScanner {
         private final List<Path> sources = new ArrayList<>();
         private final Set<String> controllers = new HashSet<>();
 
-        private static Arguments parse(String[] values) {
+        private static Arguments parse(String[] values) throws IOException {
+            if (values.length == 2 && "--input-manifest".equals(values[0])) {
+                values = Files.readString(Paths.get(values[1]), StandardCharsets.UTF_8).split("\\x00", -1);
+            }
             Arguments arguments = new Arguments();
             for (int index = 0; index < values.length; index++) {
                 if ("--source".equals(values[index]) && ++index < values.length) {

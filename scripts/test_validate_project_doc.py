@@ -1,4 +1,5 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -9,6 +10,7 @@ from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 VALIDATOR = REPOSITORY / "scripts" / "validate_project_doc.py"
+MERMAID_AVAILABLE = os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc")
 FEATURE_HEADINGS = (
     "1. 需求与业务口径",
     "2. 现状、约束与缺口",
@@ -57,12 +59,13 @@ class ValidateProjectDocTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.path = Path(temporary.name) / "document.md"
 
-    def run_validator(self, kind, content, source=None, check_diagrams=False):
+    def run_validator(self, kind, content, source=None, check_diagrams=False, require_render_receipts=False):
         self.path.write_text(content, encoding="utf-8")
         process = subprocess.run(
             [sys.executable, str(VALIDATOR), "--kind", kind, "--file", str(self.path),
              *(["--source", str(source)] if source else []),
-             *(["--check-diagrams"] if check_diagrams else [])],
+             *(["--check-diagrams"] if check_diagrams else []),
+             *(["--require-diagram-render-receipts"] if require_render_receipts else [])],
             text=True, capture_output=True, check=False,
         )
         return process.returncode, json.loads(process.stdout) if process.stdout else {"stderr": process.stderr}
@@ -147,7 +150,7 @@ class ValidateProjectDocTests(unittest.TestCase):
 
     def test_architecture_overview_accepts_local_diagram_images(self):
         for name in ("panorama.svg", "flow.svg"):
-            (self.path.parent / name).write_text('<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+            (self.path.parent / name).write_text('<svg xmlns="http://www.w3.org/2000/svg"><text x="2" y="16">Flow</text></svg>', encoding="utf-8")
         content = self.document("订单系统架构总览", ARCHITECTURE_HEADINGS)
         content = content.replace("## 1. 系统全景\n\n已核对的内容。",
                                   "## 1. 系统全景\n\n![系统全景](panorama.svg)")
@@ -198,7 +201,7 @@ class ValidateProjectDocTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertTrue(any("交付目录" in problem for problem in result["problems"]), result)
 
-    @unittest.skipUnless(shutil.which("mmdc"), "Mermaid CLI is unavailable")
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_diagrams_use_official_renderer(self):
         content = self.document("订单系统架构总览", ARCHITECTURE_HEADINGS)
         content = content.replace("## 1. 系统全景\n\n已核对的内容。",
@@ -209,12 +212,12 @@ class ValidateProjectDocTests(unittest.TestCase):
         self.assertNotEqual(code, 0)
         self.assertTrue(any("渲染" in problem for problem in result["problems"]), result)
 
-    @unittest.skipUnless(shutil.which("mmdc"), "Mermaid CLI is unavailable")
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_diagrams_accept_portable_images_and_native_sources(self):
         content = self.unrated_architecture(self.document("订单系统架构总览", ARCHITECTURE_HEADINGS))
         for number, name in ((1, "panorama"), (2, "flow")):
             (self.path.parent / f"{name}.svg").write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+                '<svg xmlns="http://www.w3.org/2000/svg"><text x="2" y="16">Flow</text></svg>', encoding="utf-8")
             (self.path.parent / f"{name}.mmd").write_text(
                 "flowchart LR\n  A --> B\n", encoding="utf-8")
             heading = ARCHITECTURE_HEADINGS[number - 1]
@@ -224,8 +227,12 @@ class ValidateProjectDocTests(unittest.TestCase):
             )
         code, result = self.run_validator("architecture", content, check_diagrams=True)
         self.assertEqual(code, 0, result)
+        self.assertEqual(result["diagramRenderCheck"], "unverified")
+        code, result = self.run_validator("architecture", content, require_render_receipts=True)
+        self.assertNotEqual(code, 0, result)
+        self.assertTrue(any("配图缺少" in problem for problem in result["problems"]), result)
 
-    @unittest.skipUnless(shutil.which("mmdc"), "Mermaid CLI is unavailable")
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_diagrams_validate_additional_views(self):
         content = self.unrated_architecture(self.document("订单系统架构总览", ARCHITECTURE_HEADINGS))
         for heading in ARCHITECTURE_HEADINGS[:2]:
@@ -238,7 +245,7 @@ class ValidateProjectDocTests(unittest.TestCase):
         self.assertTrue(any("3. 服务与模块边界" in problem and "渲染" in problem
                             for problem in result["problems"]), result)
 
-    @unittest.skipUnless(shutil.which("mmdc"), "Mermaid CLI is unavailable")
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_source_backed_diagrams_require_evidence_manifests(self):
         source = self.path.parent / "source"
         source.mkdir()
@@ -253,7 +260,7 @@ class ValidateProjectDocTests(unittest.TestCase):
             directory.mkdir()
             (directory / "diagram.mmd").write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
             (directory / "diagram.svg").write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+                '<svg xmlns="http://www.w3.org/2000/svg"><text x="2" y="16">Flow</text></svg>', encoding="utf-8")
             heading = ARCHITECTURE_HEADINGS[number - 1]
             content = content.replace(
                 f"## {heading}\n\n已核对的内容。来源：Flow.txt#L1",
@@ -274,7 +281,7 @@ class ValidateProjectDocTests(unittest.TestCase):
         code, result = self.run_validator("architecture", content, source, check_diagrams=True)
         self.assertEqual(code, 0, result)
 
-    @unittest.skipUnless(shutil.which("mmdc"), "Mermaid CLI is unavailable")
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_diagrams_accept_understand_arch_ir_delivery_bundle(self):
         source = self.path.parent / "source"
         source.mkdir()
@@ -291,7 +298,7 @@ class ValidateProjectDocTests(unittest.TestCase):
             directory.mkdir(parents=True)
             (directory / "architecture.mmd").write_text("flowchart LR\n  A --> B\n", encoding="utf-8")
             (directory / "architecture.mermaid.svg").write_text(
-                '<svg xmlns="http://www.w3.org/2000/svg"/>', encoding="utf-8")
+                '<svg xmlns="http://www.w3.org/2000/svg"><text x="2" y="16">Flow</text></svg>', encoding="utf-8")
             views[view] = {"rendererChecks": {"mermaid": "pass"}, "artifacts": [
                 f"{view}/architecture.mmd", f"{view}/architecture.mermaid.svg"]}
             heading = ARCHITECTURE_HEADINGS[number - 1]
@@ -310,6 +317,65 @@ class ValidateProjectDocTests(unittest.TestCase):
         code, result = self.run_validator("architecture", content, source, check_diagrams=True)
         self.assertNotEqual(code, 0)
         self.assertTrue(any("IR 交付清单" in problem for problem in result["problems"]), result)
+
+    @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
+    def test_strict_diagrams_check_current_images_against_native_and_ir_bindings(self):
+        import hashlib
+        from diagram_render_receipt import render_receipt
+
+        root = self.path.parent
+        source = root / "source"
+        source.mkdir()
+        (source / "Flow.txt").write_text("A --> B\n")
+        bundle = root / "bundle"
+        content = self.unrated_architecture(self.document("订单系统架构总览", ARCHITECTURE_HEADINGS))
+        content = content.replace("# 订单系统架构总览\n", "# 订单系统架构总览\n\n> 源代码版本：非Git仓库\n", 1)
+        content = content.replace("已核对的内容。", "已核对的内容。来源：Flow.txt#L1")
+        content = content.replace("## 9. 问题清单与改进建议", "来源：Flow.txt#L1\n\n## 9. 问题清单与改进建议")
+        manifest = {"coverageCheck": "pass", "geometryCheck": "pass", "views": {}, "files": {}}
+        native_proofs = []
+        good = '<svg xmlns="http://www.w3.org/2000/svg"><text>A to B</text></svg>'
+        unrelated = good.replace("A to B", "Cancel payment")
+        for heading, name in zip(ARCHITECTURE_HEADINGS, ("panorama", "flow")):
+            directory = bundle / name
+            directory.mkdir(parents=True)
+            diagram = directory / "diagram.mmd"
+            image = directory / "diagram.mermaid.svg"
+            diagram.write_text("flowchart LR\nA --> B\n")
+            image.write_text(good)
+            evidence = directory / "diagram.evidence.json"
+            evidence.write_text(json.dumps({"version": 2, "engine": "mermaid", "diagramType": "flowchart",
+                "claims": [{"statement": "A --> B", "artifactRef": "line:2", "artifactQuote": "A --> B",
+                            "provenance": "EXTRACTED", "evidence": [
+                                {"path": "Flow.txt", "line": 1, "quote": "A --> B"}]}]}))
+            receipt = directory / "diagram.mermaid.render.json"
+            receipt.write_text(render_receipt("mermaid", diagram, [(image, ["1"])]))
+            native_proofs.extend((evidence, receipt))
+            artifacts = []
+            for path in (diagram, image):
+                relative = path.relative_to(bundle).as_posix()
+                manifest["files"][relative] = hashlib.sha256(path.read_bytes()).hexdigest()
+                artifacts.append(relative)
+            manifest["views"][name] = {"artifacts": artifacts, "rendererChecks": {"mermaid": "pass"}}
+            content = content.replace(f"## {heading}\n\n已核对的内容。来源：Flow.txt#L1",
+                f"## {heading}\n\n![图](bundle/{name}/{image.name})\n\n"
+                f"[源](bundle/{name}/{diagram.name})\n\n来源：Flow.txt#L1")
+        suspect = bundle / "panorama/diagram.mermaid.svg"
+        for route in ("native", "ir"):
+            with self.subTest(route=route):
+                if route == "ir":
+                    for path in native_proofs:
+                        path.unlink()
+                    (bundle / "manifest.json").write_text(json.dumps(manifest))
+                code, report = self.run_validator("architecture", content, source, check_diagrams=True)
+                self.assertEqual(code, 0, report)
+                bound = report.get("diagramRenderCheck")
+                suspect.write_text(unrelated)
+                code, report = self.run_validator("architecture", content, source, check_diagrams=True)
+                self.assertNotEqual(code, 0, report)
+                self.assertTrue(any(suspect.name in problem for problem in report["problems"]), report)
+                suspect.write_text(good)
+                self.assertEqual(bound, "bound")
 
     def test_architecture_overview_rejects_score_without_source(self):
         content = self.document("订单系统架构总览", ARCHITECTURE_HEADINGS).replace(

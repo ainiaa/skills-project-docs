@@ -274,6 +274,62 @@ class NativeDiagramTest(unittest.TestCase):
 
     @unittest.skipUnless(os.environ.get("PLANTUML_OFFICIAL_CLI") or shutil.which("plantuml"),
                          "official PlantUML CLI is unavailable")
+    def test_official_plantuml_delivers_every_image_and_named_single(self):
+        engine = os.environ.get("PLANTUML_OFFICIAL_CLI") or shutil.which("plantuml")
+        source = self.root / "diagrams.puml"
+        first = "@startuml NamedApproval\nAlice -> Bob: First decision\n@enduml\n"
+        second = "@startuml\nCarol -> Dave: Second decision\n@enduml\n"
+
+        def run():
+            return self.render("plantuml", source, "--engine-cli", engine, "--export", "svg", "--export", "png")
+
+        source.write_text(first + second)
+        result = run()
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual(receipt["plantumlDiagramCount"], 2)
+        for position, label in enumerate(("First decision", "Second decision"), 1):
+            svg = self.output / f"diagram.plantuml.page-{position}.svg"
+            self.assertIn(label, svg.read_text())
+            self.assertIn(str(svg.resolve()), receipt["artifacts"])
+            self.assertTrue((self.output / f"diagram.plantuml.page-{position}.png").is_file())
+        second_svg = self.output / "diagram.plantuml.page-2.svg"
+        source.write_text("@startuml\nAlice -> Bob: First decision\nnewpage\nCarol -> Dave: Second decision\n@enduml\n")
+        split = run()
+        self.assertEqual(split.returncode, 0, split.stdout + split.stderr)
+        self.assertEqual(json.loads(split.stdout)["plantumlDiagramCount"], 2)
+        self.assertIn("Second decision", second_svg.read_text())
+        second_original = second_svg.read_bytes()
+        second_svg.write_text("manually edited second page")
+        source.write_text(first)
+        blocked = run()
+        self.assertNotEqual(blocked.returncode, 0, blocked.stdout)
+        self.assertEqual(second_svg.read_text(), "manually edited second page")
+        second_svg.write_bytes(second_original)
+        self.assertEqual(run().returncode, 0)
+        self.assertIn("First decision", (self.output / "diagram.plantuml.svg").read_text())
+        self.assertEqual(list(self.output.glob("*.page-*")), [])
+
+    def test_plantuml_rejects_missing_output_in_a_requested_format(self):
+        source = self.root / "multi.puml"
+        source.write_text("@startuml\nAlice -> Bob\n@enduml\n@startuml\nCarol -> Dave\n@enduml\n")
+        engine = self.root / "mock-plantuml"
+        engine.write_text(f"#!{sys.executable}\nfrom pathlib import Path\nimport sys\n"
+                          "if '--format' not in sys.argv: sys.exit(0)\n"
+                          "fmt = sys.argv[sys.argv.index('--format')+1]\n"
+                          "directory = Path(sys.argv[sys.argv.index('--output-dir')+1])\n"
+                          "if fmt == 'svg':\n"
+                          "    for name in ('diagram.svg', 'diagram_001.svg'):\n"
+                          "        (directory / name).write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Fixture</text></svg>')\n"
+                          "else: (directory / 'diagram.png').write_bytes(b'one')\n")
+        engine.chmod(0o755)
+        result = self.render("plantuml", source, "--engine-cli", str(engine), "--export", "svg", "--export", "png")
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("expected 2 png outputs, found 1", result.stdout)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("PLANTUML_OFFICIAL_CLI") or shutil.which("plantuml"),
+                         "official PlantUML CLI is unavailable")
     def test_plantuml_reexport_removes_only_unedited_owned_includes(self):
         source = self.root / 'flow.puml'
         (self.root / 'links.puml').write_text('Asset --> Ledger\n')
@@ -347,6 +403,327 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertTrue(any("/components/1" in problem and "/connections/0" in problem
                             for problem in problems), problems)
 
+    def test_drawio_page_coverage_and_exports_follow_the_same_pages(self):
+        import base64
+        import zlib
+        from urllib.parse import quote
+        from test_diagram_file_fixtures import pdf_bytes
+
+        source, source_root, manifest = self.source_backed()
+        source = self.root / "test.drawio"
+        model = ('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                 '<UserObject id="a" label="{label}"><mxCell vertex="1" parent="1">'
+                 '<mxGeometry x="20" y="30" width="120" height="50" as="geometry"/>'
+                 '</mxCell></UserObject></root></mxGraphModel>')
+        encoder = zlib.compressobj(wbits=-15)
+        compressed = base64.b64encode(encoder.compress(quote(model.format(label="Next"), safe="").encode())
+                                      + encoder.flush()).decode()
+        source.write_text('<mxfile><diagram id="first">' + model.format(label="First")
+                          + '</diagram><diagram id="next">' + compressed + '</diagram></mxfile>')
+        payload = json.loads(manifest.read_text())
+        payload.update(version=2, engine="drawio", diagramType="flow")
+        claim = payload["claims"][0]
+        claim.update(artifactRef="page:first:cell:a", artifactQuote="First", provenance="INFERRED")
+        engine = self.root / "fixture-drawio"
+        pdf_sample = self.root / "sample.pdf"
+        pdf_sample.write_bytes(pdf_bytes(2))
+        engine.write_text("#!" + sys.executable + "\n"
+                          "import pathlib, sys\n"
+                          "args = sys.argv[1:]\n"
+                          "target = pathlib.Path(args[args.index('--output') + 1])\n"
+                          "page = args[args.index('--page-index') + 1] if '--page-index' in args else 'default'\n"
+                          "if page == '2' and target.suffix == '.jpg': sys.exit(4)\n"
+                          "if target.suffix == '.pdf':\n"
+                          "    if '--all-pages' not in args: sys.exit(5)\n"
+                          f"    target.write_bytes(pathlib.Path({str(pdf_sample)!r}).read_bytes()); sys.exit(0)\n"
+                          "target.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>'+page+'</text></svg>')\n")
+        engine.chmod(0o755)
+        def deliver(*formats):
+            manifest.write_text(json.dumps(payload))
+            return self.render("drawio", source, "--source-repo", str(source_root),
+                               "--evidence", str(manifest), "--engine-cli", str(engine), *formats)
+
+        missing = deliver("--export", "svg")
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("lacks claims for: page:next:cell:a", missing.stderr)
+        payload["claims"].append(dict(claim, artifactRef="page:next:cell:a", artifactQuote="Next"))
+        accepted = deliver("--export", "svg", "--export", "pdf", "--render-receipt")
+        self.assertEqual(accepted.returncode, 0, accepted.stderr + accepted.stdout)
+        receipt = json.loads(accepted.stdout)
+        self.assertEqual(receipt["claimCoverage"], "complete")
+        self.assertEqual(receipt["requestedPages"], {"svg": ["first", "next"], "pdf": ["first", "next"]})
+        self.assertEqual(receipt["pageContentCheck"], "not_checked")
+        binding = json.loads(Path(receipt["renderReceipt"]).read_text())
+        self.assertEqual({item["path"]: item["pages"] for item in binding["exports"]}, {
+            "diagram.drawio.page-1.svg": ["first"], "diagram.drawio.page-2.svg": ["next"],
+            "diagram.drawio.pdf": ["first", "next"],
+        })
+        for index in (1, 2):
+            self.assertIn(f"<text>{index}</text>",
+                          (self.output / f"diagram.drawio.page-{index}.svg").read_text())
+        previous = {path.name: path.read_bytes() for path in self.output.iterdir()}
+        pdf_sample.write_bytes(b"%PDF-1.4\n%%EOF\n")
+        broken = deliver("--export", "pdf")
+        self.assertNotEqual(broken.returncode, 0, broken.stdout)
+        self.assertIn("PDF", broken.stdout)
+        if shutil.which("pdfinfo"):
+            self.assertEqual(receipt["exportReadChecks"]["diagram.drawio.pdf"]["pages"], 2)
+            pdf_sample.write_bytes(pdf_bytes(1))
+            wrong_count = deliver("--export", "pdf")
+            self.assertNotEqual(wrong_count.returncode, 0, wrong_count.stdout)
+            self.assertIn("expected 2 PDF pages, read 1", wrong_count.stdout)
+        failed = deliver("--export", "jpg")
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, previous)
+        claim["artifactRef"] = "cell:a"
+        self.assertIn("ambiguous", deliver().stderr)
+        claim["artifactRef"] = "page:first:cell:a"
+        source.write_text(source.read_text().replace(compressed, "invalid compressed payload"))
+        self.assertIn("page next", deliver().stderr)
+        source.write_text(model.format(label="First"))
+        payload["claims"] = [dict(claim, artifactRef="cell:a")]
+        previous_page = self.output / "diagram.drawio.page-2.svg"
+        generated_page = previous_page.read_bytes()
+        previous_page.write_text("manually edited")
+        edited = {path.name: path.read_bytes() for path in self.output.iterdir()}
+        refused = deliver("--export", "svg")
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("modified since delivery", refused.stdout)
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, edited)
+        previous_page.write_bytes(generated_page)
+        note = self.output / "notes.txt"
+        note.write_text("keep")
+        unmanaged = self.output / "diagram.drawio.page-9.svg"
+        unmanaged.write_text("locally added")
+        single = deliver("--export", "svg")
+        self.assertEqual(single.returncode, 0, single.stdout + single.stderr)
+        self.assertTrue((self.output / "diagram.drawio.svg").is_file())
+        self.assertEqual(list(self.output.glob("diagram.drawio.page-*")), [unmanaged])
+        self.assertEqual(unmanaged.read_text(), "locally added")
+        self.assertEqual(note.read_text(), "keep")
+        source.write_text(source.read_text().replace('parent="1"', 'parent="deleted-layer"'))
+        renderer_would_run = deliver("--export", "svg")
+        rejected = json.loads(renderer_would_run.stdout)
+        self.assertEqual(rejected["officialCheck"], "not_run")
+        self.assertIn("deleted-layer", " ".join(rejected["problems"]))
+        self.assertTrue((self.output / "diagram.drawio.svg").is_file())
+
+    def test_pdf_page_tree_counts_without_a_headless_reader(self):
+        from unittest.mock import patch
+        from generate_architecture import _check_export
+        from test_diagram_file_fixtures import pdf_bytes
+
+        pdf = self.root / "page-count.pdf"
+        pdf.write_bytes(pdf_bytes(2))
+        with patch("export_file_checks.shutil.which", return_value=None):
+            checks = {}
+            self.assertIsNone(_check_export(pdf, "pdf", checks=checks, expected_pages=2))
+            self.assertEqual(checks["status"], "unverified")
+            self.assertEqual(checks["pages"], 2)
+            self.assertIn("expected 1 PDF pages, read 2", _check_export(pdf, "pdf", expected_pages=1))
+
+    @unittest.skipUnless(shutil.which("pdftoppm"), "Poppler page renderer unavailable")
+    def test_pdf_checks_actual_page_content(self):
+        from generate_architecture import _check_export
+        from test_diagram_file_fixtures import pdf_bytes
+
+        pdf = self.root / "content.pdf"
+        pdf.write_bytes(pdf_bytes(2))
+        checks = {}
+        self.assertIsNone(_check_export(pdf, "pdf", checks=checks, expected_pages=2))
+        self.assertEqual((checks["pages"], checks["pageDecodeCheck"]), (2, "pass"))
+        pdf.write_bytes(pdf_bytes(2, corrupt_content=True))
+        checks = {}
+        self.assertIsNotNone(_check_export(pdf, "pdf", checks=checks))
+        self.assertEqual(checks["pageDecodeCheck"], "fail")
+
+    def test_single_page_drawio_rejects_extra_pdf_sheets(self):
+        from test_diagram_file_fixtures import pdf_bytes
+
+        source = self.root / "single.drawio"
+        source.write_text('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                          '<mxCell id="v" value="Visible" vertex="1" parent="1">'
+                          '<mxGeometry x="20" y="20" width="140" height="60" as="geometry"/>'
+                          '</mxCell></root></mxGraphModel>')
+        engine = self.root / "drawio-mock"
+        pdf = self.root / "renderer.pdf"
+        engine.write_text(f"#!{sys.executable}\nimport shutil, sys\nfrom pathlib import Path\n"
+                          "out = Path(sys.argv[sys.argv.index('--output')+1])\n"
+                          f"if out.suffix == '.pdf': shutil.copyfile({str(pdf)!r}, out)\n"
+                          "else: out.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Fixture</text></svg>')\n")
+        engine.chmod(0o755)
+        pdf.write_bytes(pdf_bytes())
+        first = self.render("drawio", source, "--engine-cli", str(engine), "--export", "pdf")
+        self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+        existing = self.output / "diagram.drawio.pdf"
+        previous = existing.read_bytes()
+        pdf.write_bytes(pdf_bytes(2))
+        mismatch = self.render("drawio", source, "--engine-cli", str(engine), "--export", "pdf")
+        self.assertNotEqual(mismatch.returncode, 0, mismatch.stdout)
+        self.assertIn("expected 1 PDF pages, read 2", mismatch.stdout)
+        self.assertEqual(existing.read_bytes(), previous)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_DESKTOP_TESTS") == "1"
+                         and (os.environ.get("DRAWIO_OFFICIAL_CLI") or shutil.which("drawio")),
+                         "official multi-page draw.io acceptance runs in renderer CI")
+    def test_official_drawio_exports_distinct_views_for_every_page(self):
+        import base64
+        import zlib
+        from urllib.parse import quote
+
+        def model(label):
+            return ('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                    f'<UserObject id="a" label="{label}"><mxCell vertex="1" parent="1">'
+                    '<mxGeometry x="20" y="30" width="200" height="50" as="geometry"/>'
+                    '</mxCell></UserObject></root></mxGraphModel>')
+
+        source = self.root / "pages.drawio"
+        compressor = zlib.compressobj(wbits=-15)
+        data = compressor.compress(quote(model("SECOND_PAGE_SAMPLE"), safe="").encode()) + compressor.flush()
+        source.write_text('<mxfile host="Electron"><diagram id="a" name="First">' + model("FIRST_PAGE_SAMPLE")
+                          + '</diagram><diagram id="b" name="Second">' + base64.b64encode(data).decode()
+                          + '</diagram></mxfile>')
+        engine = os.environ.get("DRAWIO_OFFICIAL_CLI") or shutil.which("drawio")
+        rendered = self.render("drawio", source, "--engine-cli", engine,
+                               "--export", "svg", "--export", "png", "--export", "pdf")
+        self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+        receipt = json.loads(rendered.stdout)
+        self.assertEqual(receipt["requestedPages"], {fmt: ["a", "b"] for fmt in ("svg", "png", "pdf")})
+        pdf_check = receipt["exportReadChecks"]["diagram.drawio.pdf"]
+        self.assertEqual((pdf_check["pages"], pdf_check["pageDecodeCheck"]), (2, "pass"))
+        images = [(self.output / f"diagram.drawio.page-{index}.svg").read_text() for index in (1, 2)]
+        self.assertIn("FIRST_PAGE_SAMPLE", images[0])
+        self.assertNotIn("SECOND_PAGE_SAMPLE", images[0])
+        self.assertIn("SECOND_PAGE_SAMPLE", images[1])
+        self.assertNotIn("FIRST_PAGE_SAMPLE", images[1])
+        first, second = ((self.output / f"diagram.drawio.page-{index}.png").read_bytes() for index in (1, 2))
+        self.assertNotEqual(first, second)
+        self.assertIsNotNone(shutil.which("pdftotext"), "PDF content acceptance requires Poppler")
+        pdf = self.output / "diagram.drawio.pdf"
+        for page, expected, unexpected in (("1", "FIRST_PAGE_SAMPLE", "SECOND_PAGE_SAMPLE"),
+                                            ("2", "SECOND_PAGE_SAMPLE", "FIRST_PAGE_SAMPLE")):
+            body = subprocess.check_output(["pdftotext", "-f", page, "-l", page, str(pdf), "-"], text=True)
+            self.assertIn(expected, body)
+            self.assertNotIn(unexpected, body)
+
+    def test_drawio_visual_fixture_has_complete_pages_and_visible_labels(self):
+        from drawio_quality import check_drawio_quality, drawio_material, read_drawio_pages
+
+        source = SCRIPT.parent / "fixtures/drawio-visual-regression.drawio"
+        xml = source.read_bytes()
+        pages = read_drawio_pages(xml)
+        self.assertEqual([page.id for page in pages], ["approval", "dependencies"])
+        quality = check_drawio_quality(xml, pages=pages, flow_layout=True)
+        self.assertIn(quality["status"], ("pass", "partial"), quality)
+        self.assertIn("核对退款原因、订单状态和原始支付凭证", str(drawio_material(pages, visible_only=True)))
+
+    def test_flow_composition_fixture_aligns_parallel_paths_and_resolves_shared_outcomes(self):
+        from drawio_quality import check_drawio_quality, read_drawio_pages
+
+        path = SCRIPT.parent / "fixtures/flow-composition/submission.drawio"
+        xml = path.read_bytes()
+        [page] = read_drawio_pages(xml)
+        report = check_drawio_quality(xml, pages=[page], flow_layout=True)
+        self.assertEqual(report["problems"], [], report)
+        self.assertEqual(report["layoutWarnings"], [], report)
+        self.assertTrue(all("diamond outline" in item or "noncentral edge label" in item
+                            for item in report["unchecked"]), report)
+        cells = page.cells
+
+        def center(ident, axis, extent):
+            geometry = cells[ident].find("mxGeometry")
+            return float(geometry.get(axis)) + float(geometry.get(extent)) / 2
+
+        self.assertEqual(len({center(ident, "x", "width") for ident in ("read", "ready", "select")}), 1)
+        for left, right in (("quick", "detailed"), ("unique", "compare")):
+            self.assertEqual(center(left, "y", "height"), center(right, "y", "height"))
+        self.assertEqual(
+            {(cell.get("source"), cell.get("target"), cell.get("value"))
+             for cell in cells.values() if cell.get("edge") == "1" and cell.get("target") in {"hold", "approved", "partial"}},
+            {("unique", "hold", "No unique match"), ("unique", "approved", "Unique match"),
+             ("compare", "hold", "No match or over"), ("compare", "approved", "Full match"),
+             ("compare", "partial", "Under target")})
+
+    def test_flow_composition_uses_diamond_vertices_and_straight_full_match(self):
+        from drawio_quality import read_drawio_pages
+
+        source = SCRIPT.parent / "fixtures/flow-composition/submission.drawio"
+        [page] = read_drawio_pages(source.read_bytes())
+        cells = page.cells
+        for decision in ("ready", "unique", "compare"):
+            with self.subTest(decision=decision):
+                outgoing_ports = []
+                for cell in cells.values():
+                    if cell.get("source") != decision:
+                        continue
+                    style = dict(token.split("=", 1) for token in cell.get("style").split(";") if "=" in token)
+                    self.assertEqual(style["exitPerimeter"], "0")
+                    outgoing_ports.append((float(style["exitX"]), float(style["exitY"])))
+                self.assertEqual(len(outgoing_ports), len(set(outgoing_ports)))
+                self.assertTrue(set(outgoing_ports) <= {(0, .5), (.5, 1), (1, .5)})
+
+        edge = cells["compare-approved"]
+        self.assertEqual(edge.get("data-flow-route"), "straight-vertical")
+        self.assertIn("exitX=0.5;exitY=1;exitPerimeter=0;", edge.get("style"))
+        self.assertIn("entryX=0.5;entryY=0;entryPerimeter=0;", edge.get("style"))
+        self.assertIsNone(edge.find("mxGeometry/Array[@as='points']"))
+        decision, result = [cells[ident].find("mxGeometry") for ident in ("compare", "approved")]
+        self.assertEqual(float(decision.get("x")) + float(decision.get("width")) / 2,
+                         float(result.get("x")) + float(result.get("width")) / 2)
+        self.assertGreater(float(result.get("y")), float(decision.get("y")) + float(decision.get("height")))
+
+    def test_official_flow_composition_exports_preserve_branch_labels(self):
+        for engine, extension in (("drawio", "drawio"), ("mermaid", "mmd"),
+                                  ("plantuml", "puml"), ("archify", "archify.json")):
+            with self.subTest(engine=engine):
+                cli = os.environ.get(f"{engine.upper()}_OFFICIAL_CLI")
+                if not cli or (engine == "drawio" and os.environ.get("PROJECT_DOCS_DESKTOP_TESTS") != "1"):
+                    self.skipTest(f"{engine} official fixture export requires configured renderer acceptance")
+                source = SCRIPT.parent / "fixtures" / "flow-composition" / f"submission.{extension}"
+                options = {"drawio": ["--flow-layout"], "archify": ["--quality", "showcase"]}.get(engine, [])
+                rendered = self.render(engine, source, "--engine-cli", cli, *options, "--export", "svg")
+                self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+                receipt = json.loads(rendered.stdout)
+                [svg] = [Path(file).read_text() for file in receipt["artifacts"] if file.endswith(".svg")]
+                for label in ("No unique match", "Unique match", "No match or over", "Full match", "Under target"):
+                    self.assertIn(label, svg, label)
+                if engine == "drawio":
+                    self.assertEqual(receipt["drawioQuality"]["layoutWarnings"], [])
+                if engine == "archify":
+                    validation = receipt["officialReceipt"]["validation"]
+                    self.assertEqual(validation["compositionProfile"], "showcase")
+                    self.assertEqual(validation["warnings"], 0)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_DESKTOP_TESTS") == "1"
+                         and (os.environ.get("DRAWIO_OFFICIAL_CLI") or shutil.which("drawio")),
+                         "official draw.io visual acceptance runs in renderer CI")
+    def test_official_drawio_visual_fixture_exports_content_in_page_order(self):
+        source = SCRIPT.parent / "fixtures/drawio-visual-regression.drawio"
+        engine = os.environ.get("DRAWIO_OFFICIAL_CLI") or shutil.which("drawio")
+        rendered = self.render("drawio", source, "--engine-cli", engine, "--flow-layout",
+                               "--export", "svg", "--export", "png", "--export", "pdf", "--render-receipt")
+        self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+        receipt = json.loads(rendered.stdout)
+        if artifacts := os.environ.get("PROJECT_DOCS_DRAWIO_REVIEW_DIR"):
+            destination = Path(artifacts)
+            destination.mkdir(parents=True, exist_ok=True)
+            for path in receipt["artifacts"]:
+                shutil.copy2(path, destination)
+        self.assertEqual(receipt["requestedPages"], {fmt: ["approval", "dependencies"] for fmt in ("svg", "png", "pdf")})
+        self.assertEqual(receipt["exportReadChecks"]["diagram.drawio.pdf"]["pageDecodeCheck"], "pass")
+        self.assertIsNotNone(shutil.which("pdftotext"), "PDF content acceptance requires Poppler")
+        vectors = [(self.output / f"diagram.drawio.page-{page}.svg").read_text() for page in (1, 2)]
+        self.assertIn("核对退款原因、订单状态和原始支付凭证", vectors[0])
+        self.assertIn("退款任务", vectors[1])
+        markers = (("APPROVAL_LANE", "RETURN_FOR_REVIEW"), ("REFUND_GATEWAY", "RECONCILIATION_CALLBACK"))
+        for page, (title, callback) in enumerate(markers, 1):
+            body = subprocess.check_output(["pdftotext", "-f", str(page), "-l", str(page),
+                                            str(self.output / "diagram.drawio.pdf"), "-"], text=True)
+            for marker in (title, callback):
+                self.assertIn(marker, vectors[page - 1])
+                self.assertIn(marker, body)
+            self.assertNotIn(markers[2 - page][0], body)
+
     def test_rejects_wrong_engine_or_provenance_in_evidence_manifest(self):
         for options, expected in (({"engine": "plantuml"}, "engine"),
                                   ({"provenance": "GUESSED"}, "provenance")):
@@ -414,6 +791,76 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
         self.assertFalse((self.output / "diagram.evidence.json").exists())
 
+    def test_mermaid_material_keeps_business_statements_after_header_and_styles(self):
+        from render_native_diagram import _material_refs
+
+        source = self.root / "flow.mmd"
+        for diagram, expected in (
+            ("flowchart LR; Request --> Review;\nReview --> Approve\n",
+             {"line:1": "Request --> Review", "line:2": "Review --> Approve"}),
+            ('flowchart LR; A["long; label"] --> B; B --> C;\n',
+             {"line:1:statement:1": 'A["long; label"] --> B', "line:1:statement:2": "B --> C"}),
+            ("flowchart LR\nclassDef marked fill:#fff; pieService --> B;\n%% a comment\n",
+             {"line:2": "pieService --> B"}),
+        ):
+            with self.subTest(diagram=diagram):
+                self.assertEqual(_material_refs(source, "mermaid", None, diagram_text=diagram), expected)
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_compound_flow_relationships_report_partial_coverage(self):
+        source, source_root, manifest = self.source_backed()
+        source = self.root / "flow.mmd"
+        (source_root / "Flow.txt").write_text("Input calls Validate.\n")
+        cases = (
+            ('A["Input"] --> B["Validate"] --> C["Publish"]', "partial"),
+            ('A["Input"] --> B["Validate"] & C["Publish"]', "partial"),
+            ('A["Input"] -->|"A --> B & C"| B["Validate"]', "complete"),
+            ('A["Input"] --> B["Validate"]', "complete"),
+        )
+        for statement, expected in cases:
+            with self.subTest(statement=statement):
+                source.write_text(f"flowchart LR\n    {statement}\n")
+                manifest.write_text(json.dumps({
+                    "version": 2, "engine": "mermaid", "diagramType": "flowchart",
+                    "claims": [{"artifactRef": "line:2", "artifactQuote": statement,
+                                "statement": "Input calls Validate.", "provenance": "EXTRACTED",
+                                "evidence": [{"path": "Flow.txt", "line": 1, "quote": "Input calls Validate."}]}],
+                }))
+                result = self.render("mermaid", source, "--source-repo", str(source_root),
+                                     "--evidence", str(manifest), "--export", "svg")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["claimCoverage"], expected)
+                self.assertEqual(report.get("compoundStatements", []), ["line:2"] if expected == "partial" else [])
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_source_coverage_requires_the_edge_on_the_header_line(self):
+        source, source_root, manifest = self.source_backed()
+        source = self.root / "flow.mmd"
+        source.write_text("flowchart LR; Request --> Review;\nReview --> Approve\n")
+        (source_root / "Flow.txt").write_text("Request --> Review\nReview --> Approve\n")
+
+        def claim(line, edge):
+            return {"artifactRef": f"line:{line}", "artifactQuote": edge, "statement": edge,
+                    "provenance": "EXTRACTED", "evidence": [{"path": "Flow.txt", "line": line, "quote": edge}]}
+
+        payload = {"version": 2, "engine": "mermaid", "diagramType": "flowchart",
+                   "claims": [claim(2, "Review --> Approve")]}
+        manifest.write_text(json.dumps(payload))
+        options = ("--source-repo", str(source_root), "--evidence", str(manifest), "--export", "svg")
+        result = self.render("mermaid", source, *options)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("lacks claims for: line:1", result.stderr)
+        self.assertFalse(self.output.exists())
+        payload["claims"].append(claim(1, "Request --> Review"))
+        manifest.write_text(json.dumps(payload))
+        result = self.render("mermaid", source, *options)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(json.loads(result.stdout)["claimCoverage"], "complete")
+        self.assertIn("Request", (self.output / "diagram.mermaid.svg").read_text())
+
     def test_rejects_wrong_native_extension_before_writing(self):
         source = self.root / "diagram.txt"
         source.write_text("classDiagram\nA <|-- B\n", encoding="utf-8")
@@ -437,6 +884,24 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Archify", result.stdout + result.stderr)
         self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("ARCHIFY_OFFICIAL_CLI"), "official Archify fixture renderer unavailable")
+    def test_archify_quality_follows_source_with_explicit_cli_override(self):
+        fixture = SCRIPT.parent / "fixtures/flow-composition/submission.archify.json"
+        source = self.root / "workflow.archify.json"
+        specification = json.loads(fixture.read_text())
+        for declared, overrides, expected in (("showcase", [], "showcase"),
+                                               ("showcase", ["--quality", "standard"], "standard"),
+                                               (None, [], "standard")):
+            with self.subTest(declared=declared, overrides=overrides):
+                specification["meta"].pop("quality_profile", None)
+                if declared:
+                    specification["meta"]["quality_profile"] = declared
+                source.write_text(json.dumps(specification))
+                result = self.render("archify", source, *overrides)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(json.loads(result.stdout)["officialReceipt"]["validation"]["compositionProfile"],
+                                 expected)
 
     @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
                          "official Mermaid CLI unavailable")
@@ -484,9 +949,11 @@ class NativeDiagramTest(unittest.TestCase):
                           '<mxGeometry x="40" y="40" width="140" height="60" as="geometry"/>'
                           '</mxCell></root></mxGraphModel></diagram></mxfile>', encoding="utf-8")
         executable = os.environ.get("DRAWIO_OFFICIAL_CLI") or shutil.which("drawio")
-        result = self.render("drawio", source, "--engine-cli", executable, "--export", "png")
+        result = self.render("drawio", source, "--engine-cli", executable, "--export", "png", "--export", "pdf")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertTrue((self.output / "diagram.drawio.png").is_file())
+        pdf_check = json.loads(result.stdout)["exportReadChecks"]["diagram.drawio.pdf"]
+        self.assertEqual((pdf_check["pages"], pdf_check["pageDecodeCheck"]), (1, "pass"))
 
     @unittest.skipUnless(ARCHIFY_EXAMPLES and ARCHIFY_EXAMPLES.is_dir(),
                          "official Archify CLI/examples unavailable")
@@ -536,6 +1003,10 @@ class NativeDeliveryTransactionTests(unittest.TestCase):
         self.old = {'diagram.mmd': b'flowchart LR\n Old --> Good\n',
                     'diagram.mermaid.svg': b'old SVG', 'diagram.mermaid.png': b'old PNG',
                     'diagram.evidence.json': b'{"old": true}', 'notes.txt': b'keep me'}
+        import hashlib
+        self.old['.native-delivery.json'] = json.dumps({'schemaVersion': 1, 'engines': {'mermaid': {
+            name: hashlib.sha256(data).hexdigest() for name, data in self.old.items() if name != 'notes.txt'
+        }}}).encode()
         for name, data in self.old.items():
             (self.output / name).write_bytes(data)
         self.source = self.root / 'new.mmd'
@@ -546,7 +1017,7 @@ class NativeDeliveryTransactionTests(unittest.TestCase):
             "source=pathlib.Path(sys.argv[sys.argv.index('-i')+1])\n" +
             "target=pathlib.Path(sys.argv[sys.argv.index('-o')+1])\n" +
             "if 'FAIL' in source.read_text() or target.suffix=='.png': sys.exit(2)\n" +
-            "target.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"/>')\n")
+            "target.write_text('<svg xmlns=\"http://www.w3.org/2000/svg\"><text>Fixture</text></svg>')\n")
         self.cli.chmod(0o755)
 
     def run_cli(self, *exports):
@@ -593,6 +1064,91 @@ class NativeDeliveryTransactionTests(unittest.TestCase):
         self.assertEqual(set(report['artifacts']),
                          {str(self.output / 'diagram.mmd'), str(self.output / 'diagram.mermaid.svg')})
         self.assertTrue(all(Path(path).is_file() for path in report['artifacts']))
+
+    def test_native_report_acknowledges_publication_after_cleanup_fails(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from unittest.mock import patch
+        from render_native_diagram import main
+
+        unlink = Path.unlink
+        cleanup = tempfile.TemporaryDirectory.cleanup
+
+        def fail_guard(path, *args, **kwargs):
+            if path.name == "out.native-publish.lock":
+                raise PermissionError("injected guard cleanup failure")
+            return unlink(path, *args, **kwargs)
+
+        def fail_stage(directory):
+            cleanup(directory)
+            if Path(directory.name).name.startswith("native-delivery-"):
+                raise PermissionError("injected staging cleanup failure")
+
+        stdout = StringIO()
+        with (patch.object(Path, "unlink", fail_guard),
+              patch.object(tempfile.TemporaryDirectory, "cleanup", fail_stage), redirect_stdout(stdout)):
+            status = main(["--engine", "mermaid", "--input", str(self.source), "--output", str(self.output),
+                           "--engine-cli", str(self.cli), "--export", "svg"])
+        self.assertEqual((self.output / "diagram.mmd").read_text(), self.source.read_text())
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(status, 0, report)
+        self.assertTrue(report["valid"])
+        self.assertIn(str(self.output / "diagram.mmd"), report["artifacts"])
+        self.assertCountEqual(report["cleanupWarnings"],
+                              ["injected guard cleanup failure", "injected staging cleanup failure"])
+
+    def test_legacy_matching_output_is_preserved_and_not_adopted(self):
+        (self.output / ".native-delivery.json").unlink()
+        (self.output / "diagram.mmd").write_bytes(self.source.read_bytes())
+        (self.output / "diagram.mermaid.svg").unlink()
+        result, report = self.run_cli("svg")
+        self.assertEqual(result.returncode, 0, report)
+        self.assertEqual((self.output / "diagram.mermaid.png").read_bytes(), self.old["diagram.mermaid.png"])
+        self.assertEqual((self.output / "diagram.evidence.json").read_bytes(), self.old["diagram.evidence.json"])
+        before = {path.name: path.read_bytes() for path in self.output.iterdir()}
+        self.source.write_text("flowchart LR\n Different --> Good\n")
+        result, report = self.run_cli("svg")
+        self.assertNotEqual(result.returncode, 0, report)
+        self.assertIn("unowned", " ".join(report["problems"]))
+        self.assertEqual({path.name: path.read_bytes() for path in self.output.iterdir()}, before)
+
+    def test_inputs_changed_by_renderer_cannot_be_published(self):
+        for target in ("anchor", "manifest", "diagram", "include"):
+            with self.subTest(target=target), tempfile.TemporaryDirectory(dir=self.root) as directory:
+                root = Path(directory)
+                delivery = root / "delivery"
+                diagram, include, anchor, manifest = (root / name for name in
+                    ("main.puml", "steps.puml", "Rule.py", "evidence.json"))
+                diagram.write_text("@startuml\n!include steps.puml\n@enduml\n")
+                include.write_text("class Approved\n")
+                anchor.write_text("approved = True\n")
+                evidence = {"version": 2, "engine": "plantuml", "diagramType": "class", "claims": [{
+                    "artifactRef": "include:steps.puml:line:1", "artifactQuote": "class Approved",
+                    "statement": "Approval", "provenance": "INFERRED",
+                    "evidence": [{"path": "Rule.py", "line": 1, "quote": "approved = True"}]}]}
+                manifest.write_text(json.dumps(evidence))
+                inputs = {"anchor": anchor, "manifest": manifest, "diagram": diagram, "include": include}
+                original = inputs[target].read_bytes()
+                engine = root / "renderer"
+                engine.write_text("#!" + sys.executable + "\nimport pathlib,sys\n"
+                    "source=pathlib.Path(sys.argv[-1])\n"
+                    "assert (source.parent/'steps.puml').read_text() == 'class Approved\\n'\n")
+                engine.chmod(0o755)
+                argv = [sys.executable, str(SCRIPT), "--input", str(diagram), "--output", str(delivery),
+                        "--source-repo", str(root), "--evidence", str(manifest),
+                        "--engine", "plantuml", "--engine-cli", str(engine)]
+                first = subprocess.run(argv, text=True, capture_output=True)
+                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
+                before = {p.relative_to(delivery): p.read_bytes() for p in delivery.rglob("*") if p.is_file()}
+                engine.write_text(engine.read_text() + f"pathlib.Path({str(inputs[target])!r}).write_bytes(b'changed')\n")
+                refused = subprocess.run(argv, text=True, capture_output=True)
+                self.assertNotEqual(refused.returncode, 0, refused.stdout + refused.stderr)
+                report = json.loads(refused.stdout)
+                self.assertEqual(report["publicationCheck"], "fail")
+                self.assertNotEqual(report["sourceEvidence"], "anchors_validated")
+                self.assertIn(inputs[target].name, " ".join(report["problems"]))
+                self.assertEqual({p.relative_to(delivery): p.read_bytes() for p in delivery.rglob("*") if p.is_file()}, before)
+                inputs[target].write_bytes(original)
 
     def test_publication_failure_restores_previous_bundle(self):
         import contextlib
@@ -718,7 +1274,7 @@ class NativeDeliveryTransactionTests(unittest.TestCase):
         second = self.root / 'second.mmd'
         second.write_text('flowchart LR\n Second --> Good\n')
         self.cli.write_text(self.cli.read_text().replace(
-            '/>\')', '><text>\'+source.read_text().split()[2]+\'</text></svg>\')'))
+            '<text>Fixture</text>', "<text>'+source.read_text().split()[2]+'</text>"))
         pause, resume = threading.Event(), threading.Event()
         replace = Path.replace
         errors = []

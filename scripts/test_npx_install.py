@@ -27,6 +27,7 @@ else:
 sources = build_npx_bundles.sources
 
 ROOT = Path(__file__).resolve().parent.parent
+SKILLS_CLI = "skills@" + json.loads((ROOT / "package.json").read_text())["config"]["skills_cli_version"]
 NAMES = ("project-docs", "project-docs-api", "project-docs-diagram",
          "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering")
 ENTRY_SCRIPTS = {
@@ -78,6 +79,7 @@ class NpxInstallTests(unittest.TestCase):
             ),
             "product": (
                 ("scripts/project_doc_context.py", "scripts/render_native_diagram.py", "scripts/product_handoff.py",
+                 "docs/DIAGRAM_STANDARD.md",
                  "skills/project-docs-diagram/references/native-diagrams.md",
                  "skills/project-docs-lifecycle/references/checklist-catalog.json"),
                 ("scripts/generate_api_docs.py", "scripts/validate_project_doc.py", "scripts/lifecycle_relations.py",
@@ -85,8 +87,9 @@ class NpxInstallTests(unittest.TestCase):
             ),
             "engineering": (
                 ("scripts/lifecycle_quality.py", "scripts/provider_test_evidence.py", "scripts/lifecycle_relations.py",
+                 "scripts/product_bundle.py", "scripts/product_browser.mjs", "scripts/engine_paths.py",
                  "skills/project-docs-lifecycle/references/coordination.md", "skills/project-docs-product/references/ui-design.md"),
-                ("scripts/generate_architecture.py", "scripts/product_browser.mjs", "skills/project-docs-product/GUIDE.md",
+                ("scripts/generate_architecture.py", "skills/project-docs-product/GUIDE.md",
                  "skills/project-docs-lifecycle/GUIDE.md"),
             ),
         }
@@ -175,8 +178,10 @@ class NpxInstallTests(unittest.TestCase):
                     Path("scripts/test_public_docs.py"), Path("skills/project-docs-lifecycle/assets/examples/test_cases.py"),
                     Path("skills/project-docs-product/assets/examples/access-request/evidence/browser.json")]
         inventory = "\0".join(str(path) for path in kept + excluded).encode() + b"\0"
+        shared_validators = [Path("scripts/diagram_render_receipt.py"), Path("scripts/export_file_checks.py"),
+                             Path("scripts/png_validation.py")]
         with patch.object(build_npx_bundles.subprocess, "check_output", return_value=inventory):
-            self.assertEqual(build_npx_bundles.sources(), kept)
+            self.assertEqual(build_npx_bundles.sources(), sorted(kept + shared_validators))
 
     def test_prototype_guide_names_a_journey_shipped_with_the_installed_runner(self):
         bundle = ROOT / "skills/project-docs-product/.bundle"
@@ -201,10 +206,12 @@ class NpxInstallTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI integration test")
     def test_documented_migration_removes_only_owned_codex_links(self):
         command = "bash install.sh --uninstall --host codex"
+        pinned_install = f"npx {SKILLS_CLI} add ainiaa/skills-project-docs"
         for filename in ("README.md", "README.zh-CN.md"):
             text = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn(command, text)
-            self.assertLess(text.index(command), text.index("npx skills add ainiaa/skills-project-docs"))
+            self.assertIn(pinned_install, text)
+            self.assertLess(text.index(command), text.index(pinned_install))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             target = root / ".codex/skills"
@@ -222,7 +229,7 @@ class NpxInstallTests(unittest.TestCase):
             self.assertEqual(uninstall.returncode, 0, uninstall.stdout + uninstall.stderr)
             self.assertEqual((unrelated / "SKILL.md").read_text(), "keep")
             self.assertTrue(all(not (target / name).exists() for name in NAMES))
-            install = subprocess.run(["npx", "-y", "skills@1.7.6", "add", str(ROOT), "--skill", "*", "-g", "-a", "codex", "-y"],
+            install = subprocess.run(["npx", "-y", SKILLS_CLI, "add", str(ROOT), "--skill", "*", "-g", "-a", "codex", "-y"],
                                      cwd=root, env=env, text=True, capture_output=True, timeout=90)
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
             self.assertTrue(all((root / ".agents/skills" / name / "SKILL.md").is_file() for name in NAMES))
@@ -257,7 +264,7 @@ class NpxInstallTests(unittest.TestCase):
                    "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
                    "XDG_CACHE_HOME": str(root / ".cache"), "XDG_DATA_HOME": str(root / ".local/share"),
                    "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1", "NO_COLOR": "1"}
-            install = subprocess.run(["npx", "-y", "skills@1.7.6", "add", str(ROOT), "--skill", "*", "-g", "-a", "gemini-cli", "-y"],
+            install = subprocess.run(["npx", "-y", SKILLS_CLI, "add", str(ROOT), "--skill", "*", "-g", "-a", "gemini-cli", "-y"],
                                      cwd=root, env=env, text=True, capture_output=True, timeout=90)
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
             listed = subprocess.run(["gemini", "skills", "list"], cwd=root, env=env,
@@ -275,7 +282,7 @@ class NpxInstallTests(unittest.TestCase):
                    "XDG_STATE_HOME": str(root / ".local/state"), "XDG_CACHE_HOME": str(root / ".cache"),
                    "XDG_DATA_HOME": str(root / ".local/share"), "npm_config_cache": str(Path.home() / ".npm"),
                    "DO_NOT_TRACK": "1", "NO_COLOR": "1"}
-            install = subprocess.run(["npx", "-y", "skills@1.7.6", "add", str(ROOT), "--skill", "*", "-g", "-a", "opencode", "-y"],
+            install = subprocess.run(["npx", "-y", SKILLS_CLI, "add", str(ROOT), "--skill", "*", "-g", "-a", "opencode", "-y"],
                                      cwd=root, env=env, text=True, capture_output=True, timeout=90)
             self.assertEqual(install.returncode, 0, install.stdout + install.stderr)
             listed = subprocess.run(["opencode", "debug", "skill", "--pure"], cwd=root, env=env,
@@ -420,7 +427,7 @@ class NpxInstallTests(unittest.TestCase):
                 installs = (("project-docs", root, home, "-g"),
                             ("project-docs-lifecycle", root / "workspace", root / "workspace", "-p"))
                 (root / "workspace").mkdir()
-                npx = ["npx", "-y", "skills@1.7.6"]
+                npx = ["npx", "-y", SKILLS_CLI]
                 for name, cwd, install_root, scope in installs:
                     run([*npx, "add", "fixture-owner/fixture", "--skill", name,
                          *(["-g"] if scope == "-g" else ["--copy"]), "-a", "codex", "-y"], cwd=cwd)
@@ -716,13 +723,34 @@ class NpxInstallTests(unittest.TestCase):
         self.assertTrue(result["details_ready"], result)
 
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI integration test")
+    def test_real_packaged_wrapper_installs_all_managed_skills(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
+                   "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
+                   "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1"}
+            packed = subprocess.run(["npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(root), str(ROOT)],
+                                    cwd=root, env=env, text=True, capture_output=True, timeout=60)
+            self.assertEqual(packed.returncode, 0, packed.stderr)
+            archive = root / json.loads(packed.stdout)[0]["filename"]
+            result = subprocess.run(["npx", "--yes", "--package", str(archive), "project-docs-skills", "--agent", "codex"],
+                                    cwd=root, env=env, text=True, capture_output=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            installed = root / ".agents/skills"
+            self.assertEqual({entry.parent.name for entry in installed.glob("*/SKILL.md")}, set(NAMES))
+            for name in NAMES:
+                skill = installed / name
+                self.assertEqual(json.loads((skill / ".project-docs-managed.json").read_text())["source"], "project-docs")
+                self.assertTrue((skill / ".bundle/skills" / name / "GUIDE.md").is_file())
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI integration test")
     def test_global_default_install_is_isolated_and_has_bundle(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
                    "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
                    "npm_config_cache": str(Path.home() / ".npm")}
-            result = subprocess.run(["npx", "-y", "skills@1.7.6", "add", str(ROOT),
+            result = subprocess.run(["npx", "-y", SKILLS_CLI, "add", str(ROOT),
                                      "--skill", "*", "-g", "-a", "codex", "-y"],
                                     cwd=root, env=env, text=True, capture_output=True, timeout=90)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -732,7 +760,7 @@ class NpxInstallTests(unittest.TestCase):
                     for script in ENTRY_SCRIPTS.get(name, ("generate_api_docs.py", "lifecycle_quality.py")):
                         self.assertTrue((installed / ".bundle/scripts" / script).is_file(), script)
                     self.assertTrue((installed / ".bundle/skills" / name / "GUIDE.md").is_file())
-            listing = subprocess.run(["npx", "-y", "skills@1.7.6", "list", "-g", "-a", "codex", "--json"],
+            listing = subprocess.run(["npx", "-y", SKILLS_CLI, "list", "-g", "-a", "codex", "--json"],
                                      cwd=root, env=env, text=True, capture_output=True, timeout=90)
             self.assertEqual(listing.returncode, 0, listing.stderr)
             self.assertEqual(sorted(item["name"] for item in json.loads(listing.stdout)), sorted(NAMES))
@@ -747,7 +775,7 @@ class NpxInstallTests(unittest.TestCase):
                 (source / "app.py").write_text('from fastapi import FastAPI\napp = FastAPI()\n@app.get("/items")\ndef items(): return []\n')
                 env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
                 env.update({"DO_NOT_TRACK": "1", "PYTHONDONTWRITEBYTECODE": "1"})
-                result = subprocess.run(["npx", "-y", "skills@1.7.6", "add", str(ROOT),
+                result = subprocess.run(["npx", "-y", SKILLS_CLI, "add", str(ROOT),
                                          "--skill", name, "-a", "codex", "--copy", "-y"],
                                         cwd=root, env=env, text=True, capture_output=True, timeout=90)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -817,6 +845,21 @@ class NpxInstallTests(unittest.TestCase):
                 if name in {"project-docs", "project-docs-lifecycle"}:
                     self.check_installed_engineering_checkpoint(run, root)
                     self.assertIn("app.py", (root / "context.json").read_text())
+                if name == "project-docs-engineering":
+                    if __package__:
+                        from .test_product_bundle import ProductBundleTests
+                    else:
+                        from test_product_bundle import ProductBundleTests
+                    fixture = ProductBundleTests()
+                    fixture.setUp()
+                    try:
+                        manifest = fixture.root / "bundle.json"
+                        manifest.write_text(json.dumps(fixture.bundle))
+                        (fixture.root / "browser.json").write_text(json.dumps(fixture.receipt))
+                        report = json.loads(run("product_bundle.py", "--file", str(manifest), "--require-prototype"))
+                        self.assertEqual(report["browserCheck"], "evidence_checked", report)
+                    finally:
+                        fixture.doCleanups()
                 if name in {"project-docs", "project-docs-overview"}:
                     template = bundle / "skills/project-docs-overview/assets/project-overview.md"
                     headings = re.findall(r"^## .+$", template.read_text(), re.M)

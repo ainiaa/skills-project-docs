@@ -93,6 +93,11 @@ class WorkflowCoverageTests(unittest.TestCase):
         self.assertEqual([shlex.split(line) for line in commands], [shlex.split(canonical)])
         self.assertNotIn('four Product modules', workflow)
         self.assertIn('python3 -m unittest discover -s scripts -p test_coverage_scope.py', workflow)
+        guide = (ROOT / 'README.zh-CN.md').read_text()
+        self.assertIn('[统一检查命令](docs/00_standards/test-commands.yml)', guide)
+        self.assertNotIn('pytest scripts/test_product_docs.py', guide)
+        evaluation = (ROOT / 'skills/project-docs-product/references/evaluation.md').read_text()
+        self.assertIn('../../../docs/00_standards/test-commands.yml', evaluation)
 
     def test_required_workflow_is_independent_and_integration_is_manual(self):
         workflow = (ROOT / '.github/workflows/product-acceptance.yml').read_text()

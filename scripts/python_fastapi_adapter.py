@@ -1,8 +1,13 @@
 """FastAPI source adapter using only Python's standard-library AST."""
 import ast
+import hashlib
 import os
 import re
 import sys
+from bisect import bisect_left
+from dataclasses import replace
+from functools import cache
+from operator import itemgetter
 from pathlib import Path
 from typing import Dict, Iterable, List, Tuple
 
@@ -13,6 +18,9 @@ HTTP_METHODS = {"get": "GET", "head": "HEAD", "options": "OPTIONS", "post": "POS
                 "put": "PUT", "patch": "PATCH", "delete": "DELETE", "trace": "TRACE"}
 SCALARS = {"str", "int", "float", "bool", "bytes", "UUID", "date", "datetime"}
 PARAMETER_MARKERS = {"Path", "Query", "Header", "Cookie", "Body", "Form", "File"}
+TYPE_ALIAS = getattr(ast, "TypeAlias", ())
+UNBOUND_ASSIGNMENT = object()
+AMBIGUOUS_MODULE = "<ambiguous>."
 
 
 def python_files(roots: List[Path]) -> Iterable[Path]:
@@ -38,14 +46,65 @@ def source_text(node) -> str:
     return ast.unparse(node) if node is not None else ""
 
 
-def module_name(path: Path, roots: List[Path]) -> str:
-    root = next((item for item in roots if item.is_dir() and path.is_relative_to(item)), path.parent)
+def module_root(path: Path, roots: List[Path]) -> Path:
+    root = max((item for item in roots if item.is_dir() and path.is_relative_to(item)),
+               key=lambda item: len(item.parts), default=path.parent)
     if (root / "__init__.py").is_file():
         root = root.parent
+    return root
+
+
+def module_name(path: Path, roots: List[Path]) -> str:
+    return relative_module_name(path, module_root(path, roots))
+
+
+def relative_module_name(path: Path, root: Path) -> str:
     parts = path.relative_to(root).with_suffix("").parts
     if parts[-1] == "__init__":
         parts = parts[:-1]
     return ".".join(parts)
+
+
+def source_modules(paths, roots):
+    locations = {}
+    modules, logical_names, scopes = {}, {}, {}
+    import_roots = {}
+    for path in paths:
+        root = module_root(path, roots)
+        name = relative_module_name(path, root)
+        import_roots[path] = root.resolve()
+        locations.setdefault(name, []).append(path)
+    for name, files in locations.items():
+        for path in files:
+            module = name
+            if len(files) > 1:
+                suffix = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()[:16]
+                module = f"{name}@{suffix}"
+            modules[path] = module
+            logical_names[module] = name
+            scopes[module] = import_roots[path]
+    collisions = {name: files for name, files in locations.items() if len(files) > 1}
+
+    @cache
+    def resolve_import(reference, caller):
+        if not collisions:
+            return reference
+        prefix = reference
+        while prefix:
+            if prefix in locations:
+                candidates = collisions.get(prefix)
+                if candidates is None:
+                    return reference
+                local = [path for path in candidates if scopes[modules[path]] == scopes[caller]]
+                if len(local) == 1:
+                    return modules[local[0]] + reference[len(prefix):]
+                print(f"Warning: ambiguous FastAPI import: {prefix} from {logical_names[caller]} "
+                      f"({scopes[caller]})", file=sys.stderr)
+                return AMBIGUOUS_MODULE + reference
+            prefix = prefix.rpartition(".")[0]
+        return reference
+
+    return modules, logical_names, resolve_import
 
 
 def join_path(*parts: str) -> str:
@@ -78,87 +137,156 @@ def decorator_mapping(decorator, resolve):
     return methods, path_value, owner, decorator
 
 
-def module_constants(tree: ast.Module) -> dict:
-    values = {}
+def imported_names(node, package):
+    if isinstance(node, ast.Import):
+        for item in node.names:
+            name = item.name.split(".")[0]
+            yield item.asname or name, item.name if item.asname else name
+    elif isinstance(node, ast.ImportFrom):
+        base = node.module or ""
+        if node.level:
+            base = ".".join(package[:len(package) - node.level + 1] + ([base] if base else []))
+        for item in node.names:
+            if item.name != "*":
+                yield item.asname or item.name, ".".join(part for part in (base, item.name) if part)
+
+
+def module_constants(tree: ast.Module, module: str, logical_name: str, is_package: bool = False) -> dict:
+    definitions = {}
+    package = logical_name.split(".") if is_package else logical_name.split(".")[:-1]
     for node in tree.body:
+        position = (node.lineno, node.col_offset)
         if isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name):
-                    values[target.id] = node.value
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
-            values[node.target.id] = node.value
-    return values
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets = [node.target]
+        elif isinstance(node, TYPE_ALIAS):
+            targets = [node.name]
+        else:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                definitions.setdefault(module + "." + node.name, []).append((position, node))
+            for name, origin in imported_names(node, package):
+                definitions.setdefault(module + "." + name, []).append((position, origin))
+            continue
+        for target in targets:
+            if isinstance(target, ast.Name):
+                definitions.setdefault(module + "." + target.id, []).append((position, node))
+    return definitions
 
 
-def resolve_reference(name: str, module: str, bindings: Dict[str, str]) -> str:
+def resolve_reference(name: str, module: str, bindings: Dict[str, str], resolve_import) -> str:
     first, dot, rest = name.partition(".")
-    return bindings.get(first, module + "." + first) + (dot + rest if dot else "")
+    imported = bindings.get(first)
+    if imported is None:
+        return module + "." + name
+    return resolve_import(imported + dot + rest, module)
 
 
-def constants_before(tree: ast.Module, module: str, constants: dict, statement) -> dict:
-    local_names = {module + "." + name for name in module_constants(tree)}
-    scoped = {name: value for name, value in constants.items() if name not in local_names}
-    prior = ast.Module(body=tree.body[:tree.body.index(statement)], type_ignores=[])
-    scoped.update({module + "." + name: value for name, value in module_constants(prior).items()})
-    return scoped
+def constants_before(local: dict, constants: dict, statement):
+    # Multiple top-level statements can share a line.
+    return constant_scope(local, constants, (statement.lineno, statement.col_offset))
 
 
-def constant_value(node, module: str, bindings: Dict[str, str], constants: dict,
-                   bindings_by_module=None, seen=None):
+def constant_scope(local, constants, position):
+    def lookup(name):
+        owner = local
+        definitions = local.get(name)
+        if definitions is None:
+            imported = constants.get(name)
+            if imported is None:
+                return None
+            owner, (defined_at, assignment) = imported
+        else:
+            index = len(definitions) if position is None else bisect_left(definitions, position, key=itemgetter(0))
+            if not index:
+                return UNBOUND_ASSIGNMENT
+            defined_at, assignment = definitions[index - 1]
+        # An eager RHS captures the bindings at assignment; a PEP 695 alias evaluates lazily.
+        if isinstance(assignment, TYPE_ALIAS):
+            defined_at = position if owner is local else None
+        return assignment, constant_scope(owner, constants, defined_at)
+
+    return lookup
+
+
+def resolve_assignment(reference, module, lookup, resolve_import):
+    first, _, attribute = reference.partition(".")
+    name = module + "." + first
+    visited = set()
+    while name not in visited:
+        visited.add(name)
+        binding = lookup(name)
+        if binding is None or binding is UNBOUND_ASSIGNMENT:
+            return name, binding
+        assignment, scope = binding
+        if not isinstance(assignment, str):
+            return name, None if attribute else binding
+        owner = name.rsplit(".", 1)[0]
+        name = resolve_import(assignment + ("." + attribute if attribute else ""), owner)
+        if name.startswith(AMBIGUOUS_MODULE):
+            return name, UNBOUND_ASSIGNMENT
+        attribute = ""
+        lookup = scope
+    return name, UNBOUND_ASSIGNMENT
+
+
+def resolve_symbol(node, module, lookup, resolve_import):
+    """Follow eager name aliases and retain the scope of the terminal declaration."""
+    visited = set()
+    while isinstance(node, (ast.Name, ast.Attribute)):
+        name, binding = resolve_assignment(source_text(node), module, lookup, resolve_import)
+        if binding is None or binding is UNBOUND_ASSIGNMENT:
+            return name, binding
+        declaration, scope = binding
+        if declaration in visited:
+            return name, UNBOUND_ASSIGNMENT
+        target = getattr(declaration, "value", None)
+        if not isinstance(target, (ast.Name, ast.Attribute)):
+            return name, binding
+        visited.add(declaration)
+        node, module, lookup = target, name.rsplit(".", 1)[0], scope
+    return "", None
+
+
+def constant_value(node, module: str, lookup, resolve_import, seen=None):
     seen = seen or set()
     if isinstance(node, ast.Constant):
         return node.value
     if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
-        return [constant_value(item, module, bindings, constants, bindings_by_module, seen) for item in node.elts]
+        return [constant_value(item, module, lookup, resolve_import, seen) for item in node.elts]
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left = constant_value(node.left, module, bindings, constants, bindings_by_module, seen)
-        right = constant_value(node.right, module, bindings, constants, bindings_by_module, seen)
+        left = constant_value(node.left, module, lookup, resolve_import, seen)
+        right = constant_value(node.right, module, lookup, resolve_import, seen)
         return left + right if isinstance(left, str) and isinstance(right, str) else None
     if isinstance(node, (ast.Name, ast.Attribute)):
-        name = source_text(node)
-        qualified = resolve_reference(name, module, bindings)
-        if qualified in seen or qualified not in constants:
+        qualified, binding = resolve_assignment(source_text(node), module, lookup, resolve_import)
+        if binding is None or binding is UNBOUND_ASSIGNMENT:
+            return None
+        assignment, defining_scope = binding
+        if assignment in seen:
             return None
         target_module = qualified.rsplit(".", 1)[0]
-        target_bindings = (bindings_by_module or {}).get(target_module, {})
-        return constant_value(constants[qualified], target_module, target_bindings,
-                              constants, bindings_by_module, seen | {qualified})
+        return constant_value(getattr(assignment, "value", None), target_module,
+                              defining_scope, resolve_import, seen | {assignment})
     return None
 
 
 def import_bindings(tree: ast.Module, module: str, is_package: bool = False) -> Dict[str, str]:
-    bindings = {}
     package = module.split(".") if is_package else module.split(".")[:-1]
-    for node in tree.body:
-        if isinstance(node, ast.Import):
-            for item in node.names:
-                bindings[item.asname or item.name.split(".")[0]] = (
-                    item.name if item.asname else item.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                base = ".".join(package[:len(package) - node.level + 1] + ([base] if base else []))
-            for item in node.names:
-                if item.name != "*":
-                    bindings[item.asname or item.name] = ".".join(part for part in (base, item.name) if part)
-    return bindings
+    return dict(binding for node in tree.body for binding in imported_names(node, package))
 
 
-def fastapi_instances(tree: ast.Module, bindings: Dict[str, str], resolve) -> Tuple[Dict[str, str], set]:
+def fastapi_instances(tree: ast.Module, module, scope_before, resolve_import) -> Tuple[Dict[str, str], set]:
     prefixes, apps = {}, set()
     for node in tree.body:
         if not isinstance(node, (ast.Assign, ast.AnnAssign)) or not isinstance(node.value, ast.Call):
             continue
-        constructor = source_text(node.value.func)
-        resolved = bindings.get(constructor, constructor)
-        if "." in constructor:
-            module_alias, class_name = constructor.rsplit(".", 1)
-            if bindings.get(module_alias) == "fastapi":
-                resolved = "fastapi." + class_name
+        lookup = scope_before(node)
+        resolved, _ = resolve_symbol(node.value.func, module, lookup, resolve_import)
         if resolved not in {"fastapi.APIRouter", "fastapi.FastAPI"}:
             continue
         prefix_node = next((keyword.value for keyword in node.value.keywords if keyword.arg == "prefix"), None)
-        prefix = resolve(prefix_node, node) if prefix_node is not None else ""
+        prefix = constant_value(prefix_node, module, lookup, resolve_import) if prefix_node is not None else ""
         for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
             if isinstance(target, ast.Name):
                 if resolved == "fastapi.APIRouter":
@@ -169,56 +297,67 @@ def fastapi_instances(tree: ast.Module, bindings: Dict[str, str], resolve) -> Tu
     return prefixes, apps
 
 
-def call_name(call: ast.Call, bindings=None) -> str:
-    name = source_text(call.func)
-    first, dot, rest = name.partition(".")
-    resolved = (bindings or {}).get(first, first) + (dot + rest if dot else "")
-    if resolved.startswith("fastapi.") or resolved.startswith("fastapi.params."):
-        return resolved.split(".")[-1]
-    return name.split(".")[-1] if not bindings else ""
+def call_name(call, module, lookup, resolve_import) -> str:
+    if not isinstance(call, ast.Call):
+        return ""
+    resolved, _ = resolve_symbol(call.func, module, lookup, resolve_import)
+    return resolved.rsplit(".", 1)[-1] if resolved.startswith("fastapi.") else ""
 
 
-def parameter_location(default, bindings=None):
-    if not isinstance(default, ast.Call):
-        return "query"
-    return {"Path": "path", "Header": "header", "Cookie": "cookie", "Body": "body", "Form": "form", "File": "file"}.get(call_name(default, bindings), "query")
+def parameter_location(marker):
+    return {"Path": "path", "Header": "header", "Cookie": "cookie", "Body": "body",
+            "Form": "form", "File": "file"}.get(marker, "query")
 
 
-def annotation_parameter(annotation, bindings: Dict[str, str]):
+def annotated_parts(annotation, module, lookup, resolve_import):
     if not isinstance(annotation, ast.Subscript):
-        return annotation, None
-    annotation_name = source_text(annotation.value)
-    resolved = bindings.get(annotation_name, annotation_name)
-    if "." in annotation_name:
-        module_alias, name = annotation_name.rsplit(".", 1)
-        resolved = bindings.get(module_alias, module_alias) + "." + name
+        return annotation, []
+    resolved, _ = resolve_symbol(annotation.value, module, lookup, resolve_import)
     if resolved not in {"typing.Annotated", "typing_extensions.Annotated"}:
-        return annotation, None
+        return annotation, []
     items = annotation.slice.elts if isinstance(annotation.slice, ast.Tuple) else [annotation.slice]
-    marker = next((item for item in items[1:] if isinstance(item, ast.Call)
-                   and call_name(item, bindings) in PARAMETER_MARKERS | {"Depends"}), None)
-    return items[0], marker
+    return items[0], items[1:]
 
 
-def marker_default(marker, bindings=None):
-    if not isinstance(marker, ast.Call) or call_name(marker, bindings) not in PARAMETER_MARKERS:
+def resolve_annotation(annotation, module, lookup, resolve_import, seen=frozenset()):
+    inner, metadata = annotated_parts(annotation, module, lookup, resolve_import)
+    if inner is not annotation:
+        value, owner, scope, inherited, unresolved = resolve_annotation(inner, module, lookup, resolve_import, seen)
+        return value, owner, scope, inherited + [(item, module, lookup) for item in metadata], unresolved
+    if isinstance(annotation, (ast.Name, ast.Attribute)):
+        qualified, binding = resolve_assignment(source_text(annotation), module, lookup, resolve_import)
+        if binding is UNBOUND_ASSIGNMENT:
+            return annotation, module, lookup, [], True
+        if binding is not None:
+            assignment, defining_scope = binding
+            if assignment in seen:
+                return annotation, module, lookup, [], True
+            target = getattr(assignment, "value", None)
+            if isinstance(target, (ast.Name, ast.Attribute, ast.Subscript)):
+                return resolve_annotation(target, qualified.rsplit(".", 1)[0],
+                                          defining_scope, resolve_import, seen | {assignment})
+    return annotation, module, lookup, [], False
+
+
+def marker_default(marker, kind=""):
+    if not isinstance(marker, ast.Call) or kind not in PARAMETER_MARKERS:
         return marker
     if marker.args:
         return marker.args[0]
     return next((keyword.value for keyword in marker.keywords if keyword.arg == "default"), None)
 
 
-def is_required(default, bindings=None) -> bool:
+def is_required(default, kind="") -> bool:
     if default is None or isinstance(default, ast.Constant) and default.value is Ellipsis:
         return True
-    if isinstance(default, ast.Call) and call_name(default, bindings) in PARAMETER_MARKERS:
-        value = marker_default(default, bindings)
+    if isinstance(default, ast.Call) and kind in PARAMETER_MARKERS:
+        value = marker_default(default, kind)
         return value is None or isinstance(value, ast.Constant) and value.value is Ellipsis
     return False
 
 
-def literal_default(default, bindings=None):
-    value = marker_default(default, bindings)
+def literal_default(default, kind=""):
+    value = marker_default(default, kind)
     if value is None:
         return None
     try:
@@ -228,20 +367,69 @@ def literal_default(default, bindings=None):
     return result if result is not Ellipsis else None
 
 
+def query_model_fields(schema, declarations, histories_by_module, constants, resolve_import):
+    for field, (declaration, module) in zip(schema.fields, declarations):
+        lookup = constants_before(histories_by_module[module], constants, declaration)
+        annotation, _, _, metadata, _ = resolve_annotation(declaration.annotation, module, lookup, resolve_import)
+        default = declaration.value
+        options = {}
+        for marker, owner, scope in [*metadata, (default, module, lookup)]:
+            if not isinstance(marker, ast.Call):
+                continue
+            resolved, _ = resolve_symbol(marker.func, owner, scope, resolve_import)
+            if not resolved.startswith("pydantic.") or not resolved.endswith(".Field"):
+                continue
+            options.update((keyword.arg, keyword.value) for keyword in marker.keywords if keyword.arg)
+            if marker.args:
+                options["default"] = marker.args[0]
+            if marker is default:
+                default = None
+        alias_node = options.get("validation_alias", options.get("alias"))
+        alias = alias_node.value if isinstance(alias_node, ast.Constant) and isinstance(alias_node.value, str) else ""
+        if default is None:
+            default = options.get("default")
+        yield replace(field, type_name=source_text(annotation), wire_name=alias, location="query",
+                      required="default_factory" not in options and is_required(default),
+                      example=literal_default(default))
+
+
 def type_names(annotation: str) -> List[str]:
     return [name.split(".")[-1] for name in re.findall(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", annotation)]
 
 
-def resolve_schema_id(annotation: str, module: str, bindings: Dict[str, str], by_name: Dict[str, List[Schema]], schemas: Dict[str, Schema]) -> str:
-    for dotted in re.findall(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", annotation):
+def resolve_schema_id(annotation, module, bindings, by_name, schemas, lookup, resolve_import) -> str:
+    if annotation is None:
+        return ""
+    if isinstance(annotation, ast.Constant) and isinstance(annotation.value, str):
+        try:
+            annotation = ast.parse(annotation.value, mode="eval").body
+        except SyntaxError:
+            return ""
+    for node in ast.walk(annotation):
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            resolved, _ = resolve_symbol(node, module, lookup, resolve_import)
+            if resolved.startswith(AMBIGUOUS_MODULE):
+                return ""
+            if "python:" + resolved in schemas:
+                return "python:" + resolved
+    text = source_text(annotation)
+    for dotted in re.findall(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+", text):
         first, rest = dotted.split(".", 1)
         imported = bindings.get(first)
-        if imported and "python:" + imported + "." + rest in schemas:
-            return "python:" + imported + "." + rest
-    for name in type_names(annotation):
+        if imported:
+            resolved = resolve_import(imported + "." + rest, module)
+            if resolved.startswith(AMBIGUOUS_MODULE):
+                return ""
+            if "python:" + resolved in schemas:
+                return "python:" + resolved
+    for name in type_names(text):
         imported = bindings.get(name)
-        if imported and "python:" + imported in schemas:
-            return "python:" + imported
+        if imported:
+            resolved = resolve_import(imported, module)
+            if resolved.startswith(AMBIGUOUS_MODULE):
+                return ""
+            if "python:" + resolved in schemas:
+                return "python:" + resolved
         same_module = "python:" + module + "." + name
         if same_module in schemas:
             return same_module
@@ -251,14 +439,11 @@ def resolve_schema_id(annotation: str, module: str, bindings: Dict[str, str], by
     return ""
 
 
-def route_prefixes(units: List[Tuple[Path, ast.Module, str]], constants: dict,
-                   bindings_by_module: Dict[str, Dict[str, str]]):
+def route_prefixes(units: List[Tuple[Path, ast.Module, str]], constants: dict, histories: dict,
+                   instances_by_tree: dict, resolve_import):
     router_prefix, includes, constructors, apps = {}, {}, {}, set()
-    for path, tree, module in units:
-        bindings = import_bindings(tree, module, path.name == "__init__.py")
-        resolve = lambda value, statement: constant_value(
-            value, module, bindings, constants_before(tree, module, constants, statement), bindings_by_module)
-        routers, module_apps = fastapi_instances(tree, bindings, resolve)
+    for _, tree, module in units:
+        routers, module_apps = instances_by_tree[tree]
         apps.update(module + "." + name for name in module_apps)
         for name, prefix in routers.items():
             router_prefix[module + "." + name] = prefix
@@ -269,7 +454,7 @@ def route_prefixes(units: List[Tuple[Path, ast.Module, str]], constants: dict,
             for target in targets:
                 if isinstance(target, ast.Name) and (target.id in routers or target.id in module_apps):
                     constructors[module + "." + target.id] = dependency_calls(
-                        node.value, bindings, module, constants_before(tree, module, constants, node), bindings_by_module)
+                        node.value, module, constants_before(histories[tree], constants, node), resolve_import)
         for node in tree.body:
             if not isinstance(node, ast.Expr) or not isinstance(node.value, ast.Call):
                 continue
@@ -280,14 +465,15 @@ def route_prefixes(units: List[Tuple[Path, ast.Module, str]], constants: dict,
                 (keyword.value for keyword in call.keywords if keyword.arg == "router"), None)
             if not isinstance(router, (ast.Name, ast.Attribute)):
                 continue
-            child = resolve_reference(source_text(router), module, bindings)
             prefix_node = next((keyword.value for keyword in call.keywords if keyword.arg == "prefix"), None)
-            prefix = resolve(prefix_node, node) if prefix_node is not None else ""
+            lookup = constants_before(histories[tree], constants, node)
+            child, _ = resolve_symbol(router, module, lookup, resolve_import)
+            prefix = constant_value(prefix_node, module, lookup, resolve_import) if prefix_node is not None else ""
             if not isinstance(prefix, str):
                 continue
-            parent = resolve_reference(source_text(call.func.value), module, bindings)
+            parent, _ = resolve_symbol(call.func.value, module, lookup, resolve_import)
             includes.setdefault(parent, []).append((child, prefix, dependency_calls(
-                call, bindings, module, constants_before(tree, module, constants, node), bindings_by_module)))
+                call, module, lookup, resolve_import)))
 
     effective = {}
 
@@ -306,72 +492,138 @@ def route_prefixes(units: List[Tuple[Path, ast.Module, str]], constants: dict,
     return effective
 
 
-def dependency_calls(call: ast.Call, bindings: Dict[str, str], module: str, constants: dict,
-                     bindings_by_module: Dict[str, Dict[str, str]]):
+def dependency_calls(call, module, lookup, resolve_import):
     declared = next((keyword.value for keyword in call.keywords if keyword.arg == "dependencies"), None)
     seen = set()
     while isinstance(declared, (ast.Name, ast.Attribute)):
-        name = source_text(declared)
-        first, dot, rest = name.partition(".")
-        qualified = bindings.get(first, module + "." + first) + (dot + rest if dot else "")
-        if qualified in seen or qualified not in constants:
+        qualified, binding = resolve_assignment(source_text(declared), module, lookup, resolve_import)
+        if binding is None or binding is UNBOUND_ASSIGNMENT:
             break
-        seen.add(qualified)
-        declared = constants[qualified]
+        assignment, lookup = binding
+        if assignment in seen:
+            break
+        seen.add(assignment)
+        declared = getattr(assignment, "value", None)
         module = qualified.rsplit(".", 1)[0]
-        bindings = bindings_by_module.get(module, bindings)
     if not isinstance(declared, (ast.List, ast.Tuple)):
         return []
-    return [(item, bindings, module) for item in declared.elts
-            if isinstance(item, ast.Call) and call_name(item, bindings) == "Depends"]
+    return [(item, module, lookup) for item in declared.elts
+            if call_name(item, module, lookup, resolve_import) == "Depends"]
+
+
+def python_type_index(units, bindings_by_module, logical_names, resolve_import):
+    classes = {module + "." + node.name: (node, module)
+               for _, tree, module in units for node in tree.body if isinstance(node, ast.ClassDef)}
+    module_paths = {module: str(path.resolve()) for path, _, module in units}
+    pydantic_base = "pydantic.BaseModel"
+
+    def base_name(base, module):
+        name = resolve_reference(source_text(base.value if isinstance(base, ast.Subscript) else base),
+                                 module, bindings_by_module[module], resolve_import)
+        visited = set()
+        while name not in classes and name not in visited:
+            if name.startswith("pydantic.") and name.endswith(".BaseModel"):
+                return pydantic_base
+            visited.add(name)
+            origin, _, symbol = name.rpartition(".")
+            forwarded = bindings_by_module.get(origin, {}).get(symbol)
+            if forwarded is None:
+                break
+            name = resolve_import(forwarded, origin)
+        return name
+
+    @cache
+    def lineage(name, visiting=()):
+        if name in visiting:
+            return ()
+        if name not in classes:
+            return (name,)
+        node, module = classes[name]
+        parents = [base_name(base, module) for base in node.bases]
+        orders = [list(lineage(parent, (*visiting, name))) for parent in parents]
+        if any(not order for order in orders):
+            return ()
+        pending = orders + [parents]
+        order = [name]
+        while any(pending):
+            # Merge parents in Python's C3 precedence order without importing application code.
+            first = next((chain[0] for chain in pending if chain
+                          and all(chain[0] not in other[1:] for other in pending)), None)
+            if first is None:
+                return ()
+            order.append(first)
+            for chain in pending:
+                if chain and chain[0] == first:
+                    chain.pop(0)
+        return tuple(order)
+
+    schemas, declarations, enum_types = {}, {}, set()
+    for name, (node, declaring_module) in classes.items():
+        order = lineage(name)
+        if set(order) & {"enum.Enum", "enum.IntEnum", "enum.StrEnum", "enum.Flag", "enum.IntFlag"}:
+            enum_types.add(name)
+        if pydantic_base not in order:
+            continue
+        fields = {}
+        for owner in reversed(order[:order.index(pydantic_base)]):
+            if owner not in classes:
+                continue
+            parent, module = classes[owner]
+            for item in parent.body:
+                if not isinstance(item, ast.AnnAssign) or not isinstance(item.target, ast.Name):
+                    continue
+                annotation = item.annotation.value if isinstance(item.annotation, ast.Subscript) else item.annotation
+                qualified_type = resolve_reference(source_text(annotation), module, bindings_by_module[module], resolve_import)
+                if not item.target.id.startswith("_") and qualified_type != "typing.ClassVar":
+                    fields[item.target.id] = (item, module)
+        schema_id = "python:" + name
+        values = list(fields.values())
+        declarations[schema_id] = values
+        sources = tuple(dict.fromkeys(module_paths[classes[owner][1]] for owner in order if owner in classes))
+        schemas[schema_id] = Schema(schema_id, node.name, logical_names[declaring_module] + "." + node.name, "",
+                                    [Field(item.target.id, source_text(item.annotation)) for item, _ in values],
+                                    source_files=sources)
+    return schemas, declarations, enum_types
 
 
 def scan_python_document(roots: List[Path]) -> ApiDocument:
-    schemas: Dict[str, Schema] = {}
     endpoints: List[Endpoint] = []
-    units = []
-    for path in python_files(roots):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        module = module_name(path, roots)
-        units.append((path, tree, module))
-        for node in tree.body:
-            if isinstance(node, ast.ClassDef) and any(source_text(base).endswith("BaseModel") for base in node.bases):
-                fields = [Field(item.target.id, source_text(item.annotation)) for item in node.body
-                          if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)]
-                qualified = module + "." + node.name
-                schema_id = "python:" + qualified
-                schemas[schema_id] = Schema(schema_id, node.name, qualified, "", fields)
+    paths = sorted(python_files(roots))
+    modules, logical_names, resolve_import = source_modules(paths, roots)
+    units = [(path, ast.parse(path.read_text(encoding="utf-8"), filename=str(path)), modules[path])
+             for path in paths]
+    bindings_by_module = {module: import_bindings(tree, logical_names[module], path.name == "__init__.py")
+                          for path, tree, module in units}
+    schemas, schema_declarations, enum_types = python_type_index(units, bindings_by_module, logical_names, resolve_import)
     by_name = {}
     for schema in schemas.values():
         by_name.setdefault(schema.name, []).append(schema)
-    constants = {module + "." + name: value for _, tree, module in units
-                 for name, value in module_constants(tree).items()}
-    bindings_by_module = {module: import_bindings(tree, module, path.name == "__init__.py")
-                          for path, tree, module in units}
-    prefixes = route_prefixes(units, constants, bindings_by_module)
+    histories = {tree: module_constants(tree, module, logical_names[module], path.name == "__init__.py")
+                 for path, tree, module in units}
+    histories_by_module = {module: histories[tree] for _, tree, module in units}
+    constants = {name: (history, definitions[-1])
+                 for history in histories.values() for name, definitions in history.items()}
+    for schema in schemas.values():
+        for field, (declaration, module) in zip(schema.fields, schema_declarations[schema.id]):
+            lookup = constants_before(histories_by_module[module], constants, declaration)
+            field.schema_id = resolve_schema_id(declaration.annotation, module, bindings_by_module[module],
+                                                by_name, schemas, lookup, resolve_import)
+    instances_by_tree = {}
     instances = set()
-    functions = {}
-    for path, tree, module in units:
-        bindings = import_bindings(tree, module, path.name == "__init__.py")
-        resolve = lambda value, statement: constant_value(
-            value, module, bindings, constants_before(tree, module, constants, statement), bindings_by_module)
-        routers, apps = fastapi_instances(tree, bindings, resolve)
+    for _, tree, module in units:
+        scope_before = lambda statement: constants_before(histories[tree], constants, statement)
+        routers, apps = fastapi_instances(tree, module, scope_before, resolve_import)
+        instances_by_tree[tree] = routers, apps
         instances.update(module + "." + name for name in set(routers) | apps)
-        functions.update((module + "." + node.name, (node, bindings, module)) for node in tree.body
-                         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)))
+    prefixes = route_prefixes(units, constants, histories, instances_by_tree, resolve_import)
     for path, tree, module in units:
-        bindings = import_bindings(tree, module, path.name == "__init__.py")
-        resolve_at = lambda value, statement: constant_value(
-            value, module, bindings, constants_before(tree, module, constants, statement), bindings_by_module)
-        routers, apps = fastapi_instances(tree, bindings, resolve_at)
-        for schema in schemas.values():
-            if schema.qualified_name.startswith(module + "."):
-                for field in schema.fields:
-                    field.schema_id = resolve_schema_id(field.type_name, module, bindings, by_name, schemas)
+        bindings = bindings_by_module[module]
+        routers, _ = instances_by_tree[tree]
         for node in tree.body:
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            resolve = lambda value: resolve_at(value, node)
+            lookup = constants_before(histories[tree], constants, node)
+            resolve = lambda value: constant_value(value, module, lookup, resolve_import)
             mappings = []
             for decorator in node.decorator_list:
                 value = decorator_mapping(decorator, resolve)
@@ -380,40 +632,82 @@ def scan_python_document(roots: List[Path]) -> ApiDocument:
                 elif isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute) \
                         and decorator.func.attr in set(HTTP_METHODS) | {"api_route"} \
                         and isinstance(decorator.func.value, ast.Name):
-                    owner = source_text(decorator.func.value)
-                    if resolve_reference(owner, module, bindings) in instances:
+                    owner, _ = resolve_symbol(decorator.func.value, module, lookup, resolve_import)
+                    if owner in instances:
                         print(f"Warning: unresolved FastAPI mapping at {path}:{node.lineno}", file=sys.stderr)
             for methods, route, owner, decorator in mappings:
-                owner_id = resolve_reference(owner, module, bindings)
+                owner_id, _ = resolve_symbol(decorator.func.value, module, lookup, resolve_import)
                 if owner_id not in instances:
                     continue
                 route_bases = prefixes.get(owner_id, [(routers.get(owner, ""), [])])
                 for prefix, inherited in route_bases:
+                    route_path = join_path(prefix, route)
+                    if route.endswith("/") and route_path != "/":
+                        route_path += "/"
+                    path_parameters = set(re.findall(r"\{([^{}:]+)(?::[^{}]+)?\}", route_path))
                     parameters, body_fields = [], []
+                    query_schema_ids = set()
                     embed_body = False
 
-                    def collect(function, function_bindings, function_module, seen):
+                    def collect(function, function_module, function_lookup, seen, *, constructor=False):
                         nonlocal embed_body
-                        arguments = function.args.args + function.args.kwonlyargs
-                        defaults = ([None] * (len(function.args.args) - len(function.args.defaults))
+                        positional = function.args.posonlyargs + function.args.args
+                        arguments = positional + function.args.kwonlyargs
+                        defaults = ([None] * (len(positional) - len(function.args.defaults))
                                     + list(function.args.defaults) + list(function.args.kw_defaults))
+                        if constructor:
+                            arguments, defaults = arguments[1:], defaults[1:]
                         for parameter, default in zip(arguments, defaults):
-                            annotation, annotated_marker = annotation_parameter(parameter.annotation, function_bindings)
-                            marker = default if isinstance(default, ast.Call) and call_name(default, function_bindings) in PARAMETER_MARKERS | {"Depends"} else annotated_marker
-                            if parameter.arg == "self":
+                            if not constructor and parameter.arg == "self":
                                 continue
-                            if isinstance(marker, ast.Call) and call_name(marker, function_bindings) == "Depends":
-                                collect_dependency(marker, function_bindings, function_module, seen)
+                            annotation, annotation_module, annotation_lookup, metadata, unresolved = resolve_annotation(
+                                parameter.annotation, function_module, function_lookup, resolve_import)
+                            markers = PARAMETER_MARKERS | {"Depends"}
+                            default_kind = call_name(default, function_module, function_lookup, resolve_import)
+                            # The innermost Annotated metadata appears first, then the wrapping declarations.
+                            if default_kind in markers:
+                                marker, marker_module, marker_lookup, marker_name = default, function_module, function_lookup, default_kind
+                            else:
+                                marker, marker_module, marker_lookup, marker_name = next(
+                                    ((item, owner, scope, kind) for item, owner, scope in reversed(metadata)
+                                     if (kind := call_name(item, owner, scope, resolve_import)) in markers),
+                                    (None, function_module, function_lookup, ""))
+                            if marker_name == "Depends":
+                                if not collect_dependency(marker, marker_module, marker_lookup, seen,
+                                                          (annotation, annotation_module, annotation_lookup)):
+                                    parameters.append(Field(parameter.arg, source_text(parameter.annotation),
+                                                            location="unresolved", notes="依赖参数未解析"))
+                                continue
+                            if unresolved:
+                                parameters.append(Field(parameter.arg, source_text(parameter.annotation),
+                                                        location="unresolved", notes="参数类型别名未解析"))
                                 continue
                             annotation_name = source_text(annotation)
-                            resolved_annotation = function_bindings.get(annotation_name, annotation_name)
+                            annotation_bindings = bindings_by_module[annotation_module]
+                            resolved_annotation, _ = resolve_symbol(annotation, annotation_module, annotation_lookup, resolve_import)
                             if resolved_annotation in {"fastapi.Request", "starlette.requests.Request", "fastapi.Response",
                                                        "starlette.responses.Response", "fastapi.BackgroundTasks"}:
                                 continue
-                            field = Field(parameter.arg, annotation_name, required=is_required(default, function_bindings))
-                            field.example = literal_default(default, function_bindings)
-                            field.schema_id = resolve_schema_id(field.type_name, function_module, function_bindings, by_name, schemas)
-                            location = parameter_location(marker, function_bindings)
+                            field = Field(parameter.arg, annotation_name, required=is_required(default, default_kind))
+                            field.example = literal_default(default, default_kind)
+                            direct_schema = "python:" + resolved_annotation
+                            field.schema_id = (direct_schema if direct_schema in schemas else
+                                               resolve_schema_id(annotation, annotation_module, annotation_bindings,
+                                                                 by_name, schemas, annotation_lookup, resolve_import))
+                            location = parameter_location(marker_name)
+                            if marker_name == "Query":
+                                if field.schema_id in schema_declarations:
+                                    query_schema_ids.add(field.schema_id)
+                                    parameters.extend(query_model_fields(schemas[field.schema_id],
+                                                                        schema_declarations[field.schema_id],
+                                                                        histories_by_module, constants, resolve_import))
+                                    continue
+                                if isinstance(annotation, (ast.Name, ast.Attribute)):
+                                    type_name = resolved_annotation.rsplit(".", 1)[-1]
+                                    if (type_name[:1].isupper() and type_name not in SCALARS | {"Any", "Decimal"}
+                                            and resolved_annotation not in enum_types):
+                                        parameters.append(replace(field, location="unresolved", notes="查询类型未解析"))
+                                        continue
                             if isinstance(marker, ast.Call):
                                 alias = next((keyword.value.value for keyword in marker.keywords
                                               if keyword.arg == "alias" and isinstance(keyword.value, ast.Constant)), None)
@@ -424,7 +718,7 @@ def scan_python_document(roots: List[Path]) -> ApiDocument:
                                 body_fields.append(field)
                             else:
                                 field.location = location
-                                if field.location == "query" and re.search(r"\{" + re.escape(field.name) + r"(?::[^}]+)?\}", route):
+                                if field.location == "query" and field.name in path_parameters:
                                     field.location = "path"
                                 if field.location == "path":
                                     field.required = True
@@ -437,38 +731,57 @@ def scan_python_document(roots: List[Path]) -> ApiDocument:
                                 embed_body = embed_body or any(keyword.arg == "embed" and isinstance(keyword.value, ast.Constant)
                                                                and keyword.value.value is True for keyword in marker.keywords)
 
-                    def collect_dependency(marker, dependency_bindings, dependency_module, seen):
+                    def collect_dependency(marker, dependency_module, dependency_lookup, seen, fallback=None):
                         dependency = marker.args[0] if marker.args else next(
                             (item.value for item in marker.keywords if item.arg == "dependency"), None)
-                        name = source_text(dependency)
-                        dependency_id = resolve_reference(name, dependency_module, dependency_bindings)
-                        if dependency_id in functions and dependency_id not in seen:
-                            target, target_bindings, target_module = functions[dependency_id]
-                            collect(target, target_bindings, target_module, seen | {dependency_id})
+                        if fallback is not None and (dependency is None or
+                                                     isinstance(dependency, ast.Constant) and dependency.value is None):
+                            dependency, dependency_module, dependency_lookup = fallback
+                        name, binding = resolve_symbol(dependency, dependency_module, dependency_lookup, resolve_import)
+                        if binding is None or binding is UNBOUND_ASSIGNMENT:
+                            return False
+                        target, scope = binding
+                        if target in seen:
+                            return False
+                        owner = name.rsplit(".", 1)[0]
+                        if isinstance(target, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                            collect(target, owner, scope, seen | {target})
+                            return True
+                        if isinstance(target, ast.ClassDef) and not (target.decorator_list or target.keywords):
+                            methods = {item.name: item for item in target.body
+                                       if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                            initializer = methods.get("__init__")
+                            if "__new__" in methods:
+                                return False
+                            if isinstance(initializer, ast.FunctionDef) and not initializer.decorator_list:
+                                collect(initializer, owner, scope, seen | {target}, constructor=True)
+                                return True
+                            return initializer is None and not target.bases
+                        return False
 
-                    collect(node, bindings, module, {module + "." + node.name})
-                    for marker, dependency_bindings, dependency_module in dependency_calls(
-                            decorator, bindings, module, constants_before(tree, module, constants, node), bindings_by_module):
-                        collect_dependency(marker, dependency_bindings, dependency_module, {module + "." + node.name})
-                    for marker, dependency_bindings, dependency_module in inherited:
-                        collect_dependency(marker, dependency_bindings, dependency_module, {module + "." + node.name})
+                    collect(node, module, lookup, {node})
+                    declared = dependency_calls(decorator, module, lookup, resolve_import)
+                    for marker, dependency_module, dependency_lookup in [*declared, *inherited]:
+                        if not collect_dependency(marker, dependency_module, dependency_lookup, {node}):
+                            print(f"Warning: unresolved FastAPI dependency at {path}:{node.lineno}", file=sys.stderr)
                     parameters = list({(field.location, field.wire_name or field.name): field
                                        for field in parameters}.values())
                     response_node = next((keyword.value for keyword in decorator.keywords if keyword.arg == "response_model"), node.returns)
                     response_type = source_text(response_node)
-                    response_schema_id = resolve_schema_id(response_type, module, bindings, by_name, schemas)
+                    response_schema_id = resolve_schema_id(response_node, module, bindings, by_name, schemas, lookup, resolve_import)
                     request_body = body_fields[0] if len(body_fields) == 1 and not embed_body else None
                     if body_fields and request_body is None:
                         schema_name = node.name + "RequestBody"
                         schema_id = "python:" + module + "." + schema_name + ":" + str(node.lineno)
-                        schemas[schema_id] = Schema(schema_id, schema_name, module + "." + schema_name, "", body_fields)
+                        schemas[schema_id] = Schema(schema_id, schema_name, logical_names[module] + "." + schema_name, "", body_fields)
                         request_body = Field("request", schema_name, required=any(field.required for field in body_fields),
                                              schema_id=schema_id)
                     content_type = ("application/json" if request_body else
                                     "multipart/form-data" if any(field.location == "file" for field in parameters) else
                                     "application/x-www-form-urlencoded" if any(field.location == "form" for field in parameters) else "")
                     for method in methods:
-                        endpoints.append(Endpoint(node.name, ast.get_docstring(node) or node.name, method, join_path(prefix, route), parameters,
+                        endpoints.append(Endpoint(node.name, ast.get_docstring(node) or node.name, method, route_path, parameters,
                                                       request_body, response_type, str(path) + ":" + str(node.lineno),
-                                                      content_type, response_schema_id))
+                                                      content_type, response_schema_id,
+                                                      query_schema_ids=tuple(sorted(query_schema_ids))))
     return ApiDocument(1, "python", "fastapi", sorted(endpoints, key=lambda item: (item.path, item.method, item.name)), schemas).normalized()

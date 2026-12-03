@@ -1,0 +1,99 @@
+<mxfile host="app.diagrams.net">
+  <diagram id="flow" name="Submission review">
+    <mxGraphModel grid="1" page="1" pageScale="1" background="#FFFFFF" pageWidth="1240" pageHeight="825">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="compare-partial" value="Under target" source="compare" target="partial" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#A77B3C;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="0" y="-12" />
+        </mxCell>
+        <mxCell id="compare-approved" value="Full match" source="compare" target="approved" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#3D7D60;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;" data-flow-route="straight-vertical">
+          <mxGeometry relative="1" as="geometry" x="0" y="42" />
+        </mxCell>
+        <mxCell id="unique-approved" value="Unique match" source="unique" target="approved" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#3D7D60;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="-0.83" y="48">
+            <Array as="points">
+              <mxPoint x="300" y="744" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="compare-hold" value="No match or over" source="compare" target="hold" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#A77B3C;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitPerimeter=0;entryX=1;entryY=0.5;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="0" y="12" />
+        </mxCell>
+        <mxCell id="unique-hold" value="No unique match" source="unique" target="hold" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#A77B3C;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0;entryY=0.5;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="0" y="-12" />
+        </mxCell>
+        <mxCell id="detailed-compare" value="" source="detailed" target="compare" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="quick-unique" value="" source="quick" target="unique" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="select-detailed" value="" source="select" target="detailed" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="663" y="403" />
+              <mxPoint x="900" y="403" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="select-quick" value="" source="select" target="quick" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.2;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="537" y="403" />
+              <mxPoint x="300" y="403" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="ready-select" value="Yes" source="ready" target="select" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="0" y="17" />
+        </mxCell>
+        <mxCell id="ready-wait" value="No" source="ready" target="wait" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitPerimeter=0;entryX=1;entryY=0.5;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" x="-0.42" y="12" />
+        </mxCell>
+        <mxCell id="read-ready" value="" source="read" target="ready" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="start-read" value="" source="start" target="read" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="start" value="Start" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=50;fillColor=#F0F5FA;strokeColor=#A0B4C9;fontStyle=1;">
+          <mxGeometry x="537" y="26" width="126" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="read" value="Read submission" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#EFF6FF;strokeColor=#7B9DC2;">
+          <mxGeometry x="505" y="91" width="190" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="ready" value="Data ready?" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rhombus;fillColor=#EDF3FC;strokeColor=#587BA2;fontStyle=1;">
+          <mxGeometry x="514" y="173" width="172" height="102" as="geometry" />
+        </mxCell>
+        <mxCell id="wait" value="Wait for data" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#F4F6F8;strokeColor=#A2AFBF;">
+          <mxGeometry x="161" y="200" width="178" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="select" value="Select review mode" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#EFF6FF;strokeColor=#7B9DC2;">
+          <mxGeometry x="495" y="318" width="210" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="quick" value="Quick review" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#EFF6FF;strokeColor=#7B9DC2;">
+          <mxGeometry x="206" y="431" width="188" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="detailed" value="Detailed review" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#EFF6FF;strokeColor=#7B9DC2;">
+          <mxGeometry x="806" y="431" width="188" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="unique" value="Unique match?" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rhombus;fillColor=#EDF3FC;strokeColor=#587BA2;fontStyle=1;">
+          <mxGeometry x="213" y="530" width="174" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="compare" value="Matching result?" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rhombus;fillColor=#EDF3FC;strokeColor=#587BA2;fontStyle=1;">
+          <mxGeometry x="813" y="530" width="174" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="hold" value="Hold for review" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#FFF5E5;strokeColor=#C29A5A;">
+          <mxGeometry x="514" y="554" width="172" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="approved" value="Approved" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#EAF8F0;strokeColor=#70A98C;">
+          <mxGeometry x="814" y="716" width="172" height="56" as="geometry" />
+        </mxCell>
+        <mxCell id="partial" value="Partial match" vertex="1" parent="1" style="html=0;whiteSpace=wrap;fontFamily=Arial;fontColor=#17304A;fontSize=15;spacing=7;strokeWidth=1.5;rounded=1;arcSize=12;fillColor=#FFF5E5;strokeColor=#C29A5A;">
+          <mxGeometry x="1085" y="554" width="134" height="56" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

@@ -1,0 +1,23 @@
+---
+config:
+  flowchart:
+    nodeSpacing: 40
+    rankSpacing: 54
+    wrappingWidth: 180
+---
+flowchart TB
+    %% Branch-local terminal references with the same label denote the same status.
+    start([Start]) --> read[Read submission] --> ready{Data ready?}
+    ready -->|Yes| select[Select review mode]
+    ready -->|No| wait[Wait for data]
+    select --> quick[Quick review] --> unique{Unique match?}
+    select --> detailed[Detailed review] --> compare{Matching result?}
+    unique -->|No unique match| hold[Hold for review]
+    unique -->|Unique match| approved[Approved]
+    compare -->|No match or over| hold_detailed[Hold for review]
+    compare -->|Full match| approved_detailed[Approved]
+    compare -->|Under target| partial[Partial match]
+    classDef approvedStatus fill:#eaf8f0,stroke:#70a98c,color:#17304a
+    classDef checkStatus fill:#fff5e5,stroke:#c29a5a,color:#17304a
+    class approved,approved_detailed approvedStatus
+    class hold,hold_detailed,partial checkStatus

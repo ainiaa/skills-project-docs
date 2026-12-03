@@ -81,19 +81,35 @@ class SuiteUpgradeTests(unittest.TestCase):
         self.assertEqual(Path(result['path']), state)
         for key, value in original.items():
             self.assertEqual(result['work_item'][key], value, key)
-        passed = self.verify(self.current, state, [sys.executable, '-c', 'pass'])
+        argv = [sys.executable, '-c', 'pass']
+        unbound = self.verify(self.current, state, argv)
         receipt = self.root / 'receipt.json'
+        receipt.write_text(json.dumps(unbound['receipt']))
+        completion = ['complete', '--state', str(state), '--workspace', str(self.project),
+                      '--baseline', self.baseline, '--receipt', str(receipt)]
+        rejected = self.native(self.current, completion, expected=1)
+        self.assertIn('explicit revision', rejected['message'])
+        saved_state = state.read_bytes()
+        state_fingerprint = hashlib.sha256(json.dumps(json.loads(saved_state), ensure_ascii=False,
+                                                     sort_keys=True).encode()).hexdigest()
+        revised = self.native(self.current, ['revise', '--state', str(state), '--workspace', str(self.project),
+                              '--baseline', self.baseline, '--target', 'legacy-task', '--requirement', 'FR-001',
+                              '--acceptance', 'AC-001', '--reference-receipt', str(self.reference),
+                              '--expected-state', state_fingerprint, '--reason', 'Bind acceptance after upgrading',
+                              '--acceptance-verifiers-json', json.dumps({'AC-001': argv})])
+        self.assertEqual(revised['status'], 'revised')
+        self.assertEqual(Path(revised['path']), state)
+        self.assertIn('current passing evidence', self.native(self.current, completion, expected=1)['message'])
+        passed = self.verify(self.current, state, argv)
         receipt.write_text(json.dumps(passed['receipt']))
-        self.native(self.current, ['complete', '--state', str(state), '--workspace', str(self.project),
-                                  '--baseline', self.baseline, '--receipt', str(receipt)])
+        self.native(self.current, completion)
         self.assertFalse(state.exists())
-        archive = state.parent / 'completed' / state.name
-        saved = archive.read_bytes()
-        self.assertEqual(json.loads(saved)['work_item']['target'], original['target'])
+        saved = self.native(self.current, ['completion', '--state', str(state)])
+        self.assertEqual(saved['work_item']['target'], original['target'])
         rejected = self.native(self.current, self.arguments, expected=1)
         self.assertIn('complete', rejected['message'])
         self.assertFalse(state.exists())
-        self.assertEqual(saved, archive.read_bytes())
+        self.assertEqual(saved, self.native(self.current, ['completion', '--state', str(state)]))
 
     def test_legacy_failed_verifier_stays_blocked_for_the_same_source_and_command(self):
         state = self.create_legacy()
@@ -135,9 +151,23 @@ class SuiteUpgradeTests(unittest.TestCase):
         state = self.create_legacy()
         passed = self.verify(self.legacy, state, [sys.executable, '-c', 'pass'])
         receipt = self.root / 'legacy-passing-receipt.json'
-        receipt.write_text(json.dumps(passed['receipt']))
-        self.native(self.current, ['complete', '--state', str(state), '--workspace', str(self.project),
-                                  '--baseline', self.baseline, '--receipt', str(receipt)])
+        historical = passed['receipt']
+        completion = ['complete', '--state', str(state), '--workspace', str(self.project),
+                      '--baseline', self.baseline, '--receipt', str(receipt)]
+        tampered = {**historical, 'runner_fingerprint': '0' * 64}
+        tampered.pop('receipt_fingerprint')
+        tampered['receipt_fingerprint'] = hashlib.sha256(
+            json.dumps(tampered, ensure_ascii=False, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+        receipt.write_text(json.dumps(tampered))
+        saved = state.read_bytes()
+        self.assertIn('provenance', self.native(self.current, completion, expected=1)['message'])
+        receipt.write_text(json.dumps(historical))
+        changed = self.project / 'after-verification.txt'
+        changed.write_text('source drift')
+        self.assertIn('receipt source', self.native(self.current, completion, expected=1)['message'])
+        self.assertEqual(state.read_bytes(), saved)
+        changed.unlink()
+        self.native(self.current, completion)
         archived = self.native(self.current, ['completion', '--state', str(state)])
         self.assertEqual(archived['receipt'], passed['receipt'])
         self.assertFalse(state.exists())
