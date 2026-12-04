@@ -973,4 +973,5 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from diagram_diagnostics import run_with_diagnostics
+    sys.exit(run_with_diagnostics(main, "native", sys.argv[1:]))

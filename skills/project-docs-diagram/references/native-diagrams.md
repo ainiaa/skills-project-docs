@@ -75,7 +75,7 @@ For a source-backed Mermaid flowchart, give each relationship its own statement.
 
 ## Composition and visual review
 
-先按[绘图规范](../../../docs/DIAGRAM_STANDARD.md#绘图要求)核对内容、规划整图，再用下表的引擎能力落实布局。
+先按[绘图规范](../../../docs/DIAGRAM_STANDARD.md#绘图要求)核对内容、规划整图，再用下表的引擎能力落实布局。流程图默认使用横竖直线和直角折线；自动布局产生斜线、穿框或标签重叠时调整布局或使用兼容方案，不能为了消除重叠静默改为斜线。若用户指定引擎且该引擎无法实现，按草稿说明限制并取得改用其他引擎的同意。
 
 | Engine | Layout controls to use when authoring |
 | --- | --- |
@@ -128,7 +128,19 @@ flowchart TB
 
 用[出图检查清单](diagram-checklist.md)逐张核对工作目录里的最新导出。更新已有图时，将工作目录与当前交付目录分开。渲染成功后仍须审图，通过后再交付同一批次的图源、导出文件和回执。
 
-几何、引擎和实际审图结果分别记录。脚本输出 `visualReview: required` 表示待审。审图后记录 `visualReview: passed`、`failed` 或 `skipped`，未通过或无法查看时注明原因。交付时以审过的最新导出为准。出现第二次同类问题时，优先调整整图或复用已验证的布局，再按既定修正上限复验。
+几何、引擎和实际审图结果分别记录。所有引擎都须查看最新导出，逐个判断节点核对出线顶点、分支条件和去向，以及实际展示尺寸下的可读性；Mermaid 等自动布局不由 draw.io 几何检查覆盖。布局无法调整或无法查看成图时按草稿交付并说明缺口。脚本输出 `visualReview: required` 表示待审；保留实际输出中的 `drawioQuality` 和警告，渲染回执只绑定图源与导出，不是审图结论。审图后记录 `visualReview: passed`、`failed` 或 `skipped`，未通过或无法查看时注明原因。交付时以审过的最新导出为准。出现第二次同类问题时，优先调整整图或复用已验证的布局，再按既定修正上限复验。
+
+## 本地诊断日志
+
+`render_native_diagram.py` 和 `generate_architecture.py` 的 `render` / `deliver` 将每次运行的独立 UTF-8 TXT 日志写到 `<输出路径>.diagram-logs/`，包括失败退出；日志不替代渲染回执或视觉审查，且不复制图文、完整路径、原始错误正文或环境变量。记录运行时间、退出码、引擎、检查状态、告警代码、已识别的产物名及输入摘要。日志写入失败会提示，但不改变出图命令的退出结果。提供日志供排查前先检查其内容。
+
+若输出路径的上级目录尚不存在，日志写入最近已有上级目录下的 `diagram-<输出路径摘要>.diagram-logs/`，不为日志创建原本不存在的输出上级目录。
+
+模型、思考强度、Skill、版本和单引擎版本只有在宿主或调用者有明确、可靠信息时，才分别通过 `PROJECT_DOCS_MODEL`、`PROJECT_DOCS_REASONING_EFFORT`、`PROJECT_DOCS_SKILL`、`PROJECT_DOCS_SKILL_VERSION`、`PROJECT_DOCS_ENGINE_VERSION` 传入；这些值标为 `declared`，不等于工具认证。不能确认时留空，日志为未知；不能猜或把密钥、正文填入这些字段。多引擎时引擎版本为未知。
+
+未经过上述脚本的手工出图，在图实际保存及审查后使用同快照的 `scripts/diagram_diagnostics.py --output <输出路径> --engine svg --status passed --visual-review passed` 留本地记录；未审选 `required`，失败选 `failed`。手工状态为声明，不是渲染器或自动检查的证明。脚本不启动桌面应用。保留多轮记录，不覆盖旧日志。
+
+自动渲染后的实际视觉审查另用 `scripts/diagram_diagnostics.py --operation review --output <同一输出路径> --review-file <输出目录内实际审查的文件> --engine <引擎> --status passed --visual-review <passed|failed|skipped>` 追加审查记录；`--status` 表示该记录操作结果，`--visual-review` 表示审图结论，均为调用者声明。日志记录审查文件摘要，与渲染日志中的产物摘要比对；多个导出须分别记录，文件变化后重新审查。摘要一致仅证明文件绑定，不证明审图真实执行或结论正确。
 
 ## Publication to an output directory
 
@@ -156,7 +168,7 @@ Choose a new output directory when the platform or filesystem lacks atomic direc
 
 ## draw.io source quality
 
-Use `--flow-layout` for an authored draw.io workflow to reject overlapping same-parent rectangular nodes. BPMN IR and native `bpmn-process`, `workflow` and `flowchart` evidence profiles use this setting automatically. Freeform diagrams report these overlaps for review. In flow layout, `layoutWarnings` reports tight rectangular-node gaps, confirmed crossings, coincident segments, ambiguous contacts and fixed ports away from the vertices of a two- or three-way decision diamond. On a supported explicit route, a label with an opaque background and no perpendicular offset can be checked for room between the text, bends and arrowheads. Offset, automatic and unsupported label placement still needs image review. An ordinary shared endpoint or an initial/final leg from the same declared port can be intentional. Use `data-flow-route="straight-vertical"` or `data-flow-route="straight-horizontal"` on an authored `mxCell` edge to check an explicitly planned straight link for bends, port alignment and terminal-center alignment. Warnings set the report to `partial` and identify the page and cells for review. Containers are excluded from node-pair checks. Node and edge labels hidden by `noLabel=1` or `textOpacity=0` are excluded from text measurement while the shapes and edges remain inspectable.
+Use `--flow-layout` for an authored draw.io workflow, including a business diagram without source evidence, to reject overlapping same-parent rectangular nodes. BPMN IR and native `bpmn-process`, `workflow` and `flowchart` evidence profiles use this setting automatically. Freeform diagrams report these overlaps for review. In flow layout, `layoutWarnings` reports tight rectangular-node gaps, confirmed crossings, coincident segments, ambiguous contacts and fixed ports away from the vertices of a two- or three-way decision diamond. `decision_split` flags explicit routes from the same decision vertex to targets on opposite sides; this is a review warning, not a prohibition on intentional shared paths. For supported fixed node-to-node routes, `edge_short` flags a straight connector shorter than 24 source units as a screening heuristic, not a display-size guarantee; `edge_extra_bends` flags a candidate with fewer bends and the same endpoint directions when that candidate avoids measured node and label boxes. Check other routes and the actual image before using a candidate. No warning does not establish visual quality. On a supported explicit route, a label with an opaque background and no perpendicular offset can be checked for room between the text, bends and arrowheads. Offset, automatic and unsupported label placement still needs image review. An ordinary shared endpoint or an initial/final leg from the same declared port can be intentional. Use `data-flow-route="straight-vertical"` or `data-flow-route="straight-horizontal"` on an authored `mxCell` edge to check an explicitly planned straight link for bends, port alignment and terminal-center alignment. Warnings set the report to `partial` and identify the page and cells for review. Containers are excluded from node-pair checks. Node and edge labels hidden by `noLabel=1` or `textOpacity=0` are excluded from text measurement while the shapes and edges remain inspectable.
 
 Both generated and native draw.io inputs run `drawio_quality.py` before engine/export work. `drawioQuality` reports `status: pass|partial|fail`, problems with page/cell IDs, unchecked cases, `textMeasurement: estimated`, and `visualReview: required`. Failures leave existing exports untouched. Bundle view reports preserve this result.
 

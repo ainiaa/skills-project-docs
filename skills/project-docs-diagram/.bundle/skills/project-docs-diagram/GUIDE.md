@@ -37,9 +37,11 @@ Archify `explainer` 是独立的一页文档模式。用户要求项目说明页
 
 ## 绘制与审图
 
-写图源前按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)定好阅读方向、主线、各层节点、分支、汇合和回流。把最长标签放进布局，沿每条关系确定需要固定的源端、目标端和折点。小图在工作中列出这些决定即可。按[美化规范](../../docs/DIAGRAM_STANDARD.md#美化规范)设置主题、文字和留白。
+写图源前按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)定好阅读方向、主线、各层节点、分支、汇合和回流。把最长标签放进布局，按目标展示尺寸安排节点间距，沿每条关系确定源端、目标端和必要折点：箭头前留出可见线段，相同避障和端口条件下不增加无意义的折返。绘制时直接使用这些决定，不能等审图后才考虑。小图在工作中列出这些决定即可。按[美化规范](../../docs/DIAGRAM_STANDARD.md#美化规范)设置主题、文字和留白。
 
-先用选定的实际引擎导出到该图的工作目录，在目标展示尺寸打开成图。按[出图检查清单](references/diagram-checklist.md)先走主线与异常，再查端口、交叉、标签和裁切。先查完整张图，按原因合并问题并在同一轮修正，再重新导出和复核。最多两轮修正。同类问题再次出现时，调整整图或使用兼容且已验证的布局。交付审过的成图、同版图源和相应回执。修订旧图时保留原交付，审图通过后再更新。仍有缺陷或无法审图时，标为草稿并说明缺口。审图状态见[工具说明](references/native-diagrams.md#出图检查)。
+先用选定的实际引擎导出到该图的工作目录，在目标展示尺寸打开成图。按[出图检查清单](references/diagram-checklist.md)先走主线与异常，再查判断框每个分支的出线顶点和去向、汇合、标签及裁切；自动布局尤其要检查左右分支是否挤在同一出口。几何检查通过或未报警不等于视觉审查通过。先查完整张图，按原因合并问题并在同一轮修正，再重新导出和复核。最多两轮修正。同类问题再次出现时，调整整图或使用兼容且已验证的布局。交付审过的成图、同版图源和相应回执。修订旧图时保留原交付，审图通过后再更新。仍有缺陷或无法审图时，标为草稿并说明缺口，不把渲染成功写成审图通过。审图状态见[工具说明](references/native-diagrams.md#出图检查)。
+
+绘图诊断日志按[本地日志约定](references/native-diagrams.md#本地诊断日志)保留；模型、思考强度和版本没有可靠来源时标未知，不猜测。手工出图同样记录实际执行与审图状态。
 
 ## Workflow
 
@@ -57,7 +59,7 @@ First distinguish a repository-current-state diagram from a concept/proposal dia
 3. If [the view contract](references/diagram-view-ir.md) supports the selected view and engine, write its typed IR v2 profile. Cite source for every element and relation. Use `EXTRACTED` for labels literal on cited lines. Otherwise use the native path below and preserve the selected engine and source evidence.
 4. For a new draw.io `architecture-landscape`, run `"$PYTHON" <cli> inventory --source <repo> --output <workdir>/candidates.json` (use `--scope-prefix` only for an explicit module scope). Review every generated candidate and its `members` against current source and CodeGraph, add source-backed `manualCandidates` for important relationships the scanner missed, and give each candidate one `overview`, `detail`, or reasoned `excluded` decision. A mapped element or relation must cite every member line of that candidate. Usage candidates require a relation and detail decisions require nearby detail IRs. See [the coverage schema](references/diagram-view-ir.md). Do not exclude an in-scope dependency merely to reduce density.
 5. For a new draw.io `architecture-landscape`, run `"$PYTHON" <cli> validate --source <repo> --ir <workdir>/architecture-ir.json --strict-coverage`, then `"$PYTHON" <cli> deliver --source <repo> --ir <workdir>/architecture-ir.json --output <workdir>/bundle --format drawio --export-for drawio:png`. `deliver` renders every declared detail before publishing the bundle. `coverageCheck: pass` confirms the inventory and reviewed candidate mappings. For other IR profiles use `render` and the selected official engine. Supported exports remain Mermaid/PlantUML `svg|png|pdf`, draw.io `svg|png|jpg|pdf`, and Archify `svg|png|jpg|webp|webm|pdf`. Unsupported combinations fail rather than silently changing notation.
-   If the selected official renderer is missing, run `"$PYTHON" <repository>/scripts/install_renderers.py --auto --engine <engine>` once and retry. This uses the shared Codex/Claude Code renderer setup. An explicit `install.sh --no-engines` disables this automatic step; report that choice or an installation error instead of silently switching engines or export formats.
+   If the selected official renderer is missing, retain the source and report the missing engine. Install or update a renderer only within the user's authorization and host rules; do not silently install dependencies or switch the requested engine or format. Honor an explicit `install.sh --no-engines`. Renderer setup and tests must also respect any restriction on launching desktop applications, including indirect child processes.
 6. Inspect `drawioQuality` before treating a draw.io output as checked. Failures stop rendering. Resolve `layoutWarnings` in authored flows and inspect the geometry listed as `unchecked` in the export. Text measurements are estimates. `geometryCheck: pass` remains the landscape card-bounds check. The landscape limit is 12 elements and 12 relations per view, so split dense diagrams with traceable candidate decisions. Keep required labels and relationships in the delivered views.
 
 ## Official native diagrams outside IR v2

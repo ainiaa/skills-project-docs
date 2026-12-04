@@ -15,6 +15,8 @@ from urllib.parse import quote, unquote
 
 DIAMOND_VERTICES = {(0, .5), (1, .5), (.5, 0), (.5, 1)}
 STRAIGHT_ROUTE_AXIS = {"straight-horizontal": 1, "straight-vertical": 0}
+# Source-space screening only; the intended display scale still needs visual review.
+SHORT_FLOW_EDGE = 24
 
 
 def _number(value):
@@ -161,6 +163,33 @@ def _route_vertices(points):
                 vertices.pop()
         vertices.append(point)
     return vertices
+
+
+def _fewer_bends(points, obstacles):
+    """Find a simpler orthogonal candidate without moving the first/last ports."""
+    route = _route_vertices(points)
+    if len(route) < 5 or any(a[0] != b[0] and a[1] != b[1] for a, b in zip(route, route[1:])):
+        return None
+    start, end = route[0], route[-1]
+    first, last = _delta(start, route[1]), _delta(route[-2], end)
+    if first[1] == 0 and last[1] == 0:
+        candidate = [start, (route[1][0], start[1]), (route[1][0], end[1]), end]
+    elif first[0] == 0 and last[0] == 0:
+        candidate = [start, (start[0], route[1][1]), (end[0], route[1][1]), end]
+    elif first[1] == 0:
+        candidate = [start, (end[0], start[1]), end]
+    else:
+        candidate = [start, (start[0], end[1]), end]
+    candidate = _route_vertices(candidate)
+    if len(candidate) >= len(route) or len(candidate) < 2:
+        return None
+    initial, final = _delta(candidate[0], candidate[1]), _delta(candidate[-2], candidate[-1])
+    if (first[0] * initial[0] + first[1] * initial[1] <= 0 or
+            last[0] * final[0] + last[1] * final[1] <= 0):
+        return None
+    if any(_hits(a, b, box) for a, b in zip(candidate, candidate[1:]) for box in obstacles):
+        return None
+    return candidate
 
 
 def _route_contact(a, b, c, d):
@@ -622,6 +651,42 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
             remaining -= length
 
     if flow_layout:
+        for ident, points in routes.items():
+            source, target = cells[ident].get("source"), cells[ident].get("target")
+            if source not in cells or target not in cells:
+                continue
+            route = _route_vertices(points)
+            if len(route) == 2 and math.dist(*route) < SHORT_FLOW_EDGE:
+                layout_warnings.append(
+                    f"edge_short: {ident} has a short source-space connector; check displayed arrow and line")
+            obstacles = [box for other, box in vertices.items() if other not in {source, target}]
+            obstacles.extend(rectangle(other) for other in diamonds
+                             if other not in {source, target} and not uncertain_geometry(other))
+            obstacles.extend(box for other, box in labels.items() if other not in {ident, source, target})
+            if _fewer_bends(route, obstacles):
+                layout_warnings.append(
+                    f"edge_extra_bends: {ident} may use fewer bends; review other lines and labels")
+        # A symmetric split from a decision's single vertical/horizontal vertex
+        # can hide which branch belongs on each side; leave the final choice to review.
+        decision_routes = defaultdict(list)
+        for ident, route in routes.items():
+            source, target = cells[ident].get("source"), cells[ident].get("target")
+            if (source in diamonds and target in cells and cells[target].get("vertex") == "1"
+                    and not uncertain_geometry(target)):
+                decision_routes[source].append((route, rectangle(target)))
+        for diamond in diamonds:
+            if not 2 <= decision_branches[diamond] <= 3 or uncertain_geometry(diamond):
+                continue
+            x, y, width, height = rectangle(diamond)
+            for point, axis in (((x + width / 2, y), 0), ((x + width / 2, y + height), 0),
+                                ((x, y + height / 2), 1), ((x + width, y + height / 2), 1)):
+                offsets = []
+                for route, target_box in decision_routes[diamond]:
+                    if route[0] == point:
+                        offsets.append(target_box[axis] + target_box[axis + 2] / 2 - point[axis])
+                if any(offset < 0 for offset in offsets) and any(offset > 0 for offset in offsets):
+                    layout_warnings.append(
+                        f"decision_split: {diamond} shares one vertex for opposite branches; review branch ports")
         layout_warnings.extend(_flow_route_warnings(routes, cells))
 
     label_items = list(labels.items())

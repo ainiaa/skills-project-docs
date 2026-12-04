@@ -23,7 +23,7 @@
 
 同一集合还支持 PRD 与可点击原型、Java / FastAPI 接口文档、技术图、项目说明，以及从业务痛点到上线的生命周期交接。统一入口 `project-docs` 按任务组合六个专用 Skill。支持 Codex、Claude Code、ZCode、DSH、Gemini CLI、Grok Build、pi 和 OpenCode，所有宿主复用同一仓库和渲染引擎。
 
-当前版本：[0.12.0](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.12.0)。改动记录见[变更日志](CHANGELOG.md)。
+当前版本：[0.13.2](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.2)。改动记录见[变更日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -39,7 +39,7 @@ bash install.sh --uninstall --host codex
 npx skills@1.7.6 add ainiaa/skills-project-docs --skill '*' -g -a codex
 ```
 
-此方式附带各 Skill 所需的共享脚本和资料；运行脚本需要 Python 3.11+，Product 校验还需要在该 Python 环境安装 [Markdown 解析依赖](scripts/requirements-product.txt)。安装时不会自动安装这些依赖、Product 的第三方 Skill 或绘图引擎；使用绘图能力时，Skill 会按自身指引检查并可能补装缺失的引擎。需要完整安装时，先用 `npx skills@1.7.6 remove -g -a codex` 交互式移除本集合的同名条目，再使用下方的安装器，以免路径冲突。选择单个 Skill 可把 `'*'` 换成名称。更新时用 `npx skills@1.7.6 update -g <已安装的本集合 Skill 名称>` 指定名称，更新后刷新宿主的 Skill 发现。
+此方式附带各 Skill 所需的共享脚本和资料；运行脚本需要 Python 3.11+，Product 校验还需要在该 Python 环境安装 [Markdown 解析依赖](scripts/requirements-product.txt)。安装时不会自动安装这些依赖、Product 的第三方 Skill 或绘图引擎；绘图时如果缺少引擎，是否安装须遵守用户授权和宿主规则。需要完整安装时，先用 `npx skills@1.7.6 remove -g -a codex` 交互式移除本集合的同名条目，再使用下方的安装器，以免路径冲突。选择单个 Skill 可把 `'*'` 换成名称。更新时用 `npx skills@1.7.6 update -g <已安装的本集合 Skill 名称>` 指定名称，更新后刷新宿主的 Skill 发现。
 
 也可以使用本项目的 GitHub 安装命令，同时安装 Product 需要的三个第三方 Skill：
 
@@ -361,7 +361,7 @@ bash install.sh --uninstall --host pi
 
 ### 渲染引擎要另外安装吗？
 
-**通常不需要手动安装。**默认安装流程会检测并补齐四个引擎；也可用 `--engine` 只装实际需要的引擎。如果生成图时才发现缺少所选引擎，Skill 会在未选择 `--no-engines` 的前提下自动补装并重试。生成接口文档不需要绘图引擎。安装程序会使用本地已有命令，缺失时在用户目录安装固定版本或调用系统包管理器；无法完成时明确报错，不会假称导出成功。
+**通常不需要手动安装。**默认安装流程会检测并补齐四个引擎；也可用 `--engine` 只装实际需要的引擎。如果生成图时才发现缺少所选引擎，Skill 会保留图源并报告缺失；安装或更新引擎须遵守用户授权和宿主规则，并尊重 `--no-engines` 的选择。生成接口文档不需要绘图引擎。安装程序会使用本地已有命令，缺失时在用户目录安装固定版本或调用系统包管理器；无法完成时明确报错，不会假称导出成功。
 
 | 选择的引擎 | 本机需要的程序 | 安装与运行条件 |
 |---|---|---|

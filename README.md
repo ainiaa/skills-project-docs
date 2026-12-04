@@ -30,7 +30,7 @@ Install all seven Skills for Codex with Node.js and npm:
 npx skills@1.7.6 add ainiaa/skills-project-docs --skill '*' -g -a codex
 ```
 
-Each Skill includes its shared scripts and resources. Running them requires Python 3.11+; Product validation also requires the [Markdown parser dependency](scripts/requirements-product.txt) in that Python environment. The npx installation does not install those dependencies, the third-party Product Skills or diagram renderers; when drawing, the Skill may install a missing renderer according to its instructions. To switch to the complete installer below, first run `npx skills@1.7.6 remove -g -a codex` and select this collection's entries to avoid path conflicts. Replace `'*'` with a name to install one Skill. Use `npx skills@1.7.6 update -g <installed-skill-name>` to update selected Skills.
+Each Skill includes its shared scripts and resources. Running them requires Python 3.11+; Product validation also requires the [Markdown parser dependency](scripts/requirements-product.txt) in that Python environment. The npx installation does not install those dependencies, the third-party Product Skills or diagram renderers. If a renderer is missing during drawing, installation is subject to user authorization and host rules. To switch to the complete installer below, first run `npx skills@1.7.6 remove -g -a codex` and select this collection's entries to avoid path conflicts. Replace `'*'` with a name to install one Skill. Use `npx skills@1.7.6 update -g <installed-skill-name>` to update selected Skills.
 
 Alternatively, run this project's GitHub installer to install the collection and the three Product Skills together:
 
@@ -132,7 +132,7 @@ The [complete Chinese guide](README.zh-CN.md) retains the detailed installation,
 
 </details>
 
-Current release: [v0.12.0](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.12.0). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
+Current release: [v0.13.2](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.2). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
 
 Completed tasks retain controlled completion evidence. [API preflight and explicit next iterations](skills/project-docs-product/references/iterations.md) preserve the business goal and create one new execution identity. See the [Engineering handoff example](skills/project-docs-engineering/assets/examples/iteration-handoff/README.md) for frozen design/test inputs.
 
