@@ -38,7 +38,7 @@ DISCOVERY = script_paths("discovery.py", "python_runtime.py", "tree_sitter_engin
 IMAGE_VALIDATION = script_paths("png_validation.py", "export_file_checks.py", "diagram_render_receipt.py")
 DIAGRAM_RUNTIME = DISCOVERY | IMAGE_VALIDATION | script_paths(
     "architecture_candidates.py", "architecture_ir.py", "architecture_landscape.py", "architecture_renderers.py",
-    "codegraph_context.py", "diagram_profiles.py", "drawio_quality.py", "engine_paths.py", "export_archify.mjs",
+    "codegraph_context.py", "diagram_diagnostics.py", "diagram_profiles.py", "drawio_quality.py", "engine_paths.py", "export_archify.mjs",
     "generate_architecture.py", "install_renderers.py", "lifecycle_record.py", "render_native_diagram.py",
 ) | {"docs/DIAGRAM_STANDARD.md", "skills/project-docs-diagram/references"}
 DIAGRAM = DIAGRAM_RUNTIME | {
@@ -112,7 +112,7 @@ def repository_sources():
 
 
 def sources():
-    return sorted(path for path in repository_sources() | set(map(Path, IMAGE_VALIDATION)) if runtime_source(path))
+    return sorted(path for path in repository_sources() | set(map(Path, IMAGE_VALIDATION)) | {Path("scripts/diagram_diagnostics.py")} if runtime_source(path))
 
 
 def bundle_sources(name, paths):

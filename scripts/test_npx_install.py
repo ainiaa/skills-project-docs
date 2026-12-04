@@ -178,7 +178,7 @@ class NpxInstallTests(unittest.TestCase):
                     Path("scripts/test_public_docs.py"), Path("skills/project-docs-lifecycle/assets/examples/test_cases.py"),
                     Path("skills/project-docs-product/assets/examples/access-request/evidence/browser.json")]
         inventory = "\0".join(str(path) for path in kept + excluded).encode() + b"\0"
-        shared_validators = [Path("scripts/diagram_render_receipt.py"), Path("scripts/export_file_checks.py"),
+        shared_validators = [Path("scripts/diagram_diagnostics.py"), Path("scripts/diagram_render_receipt.py"), Path("scripts/export_file_checks.py"),
                              Path("scripts/png_validation.py")]
         with patch.object(build_npx_bundles.subprocess, "check_output", return_value=inventory):
             self.assertEqual(build_npx_bundles.sources(), sorted(kept + shared_validators))

@@ -2,6 +2,7 @@
 """Build context, validate source-anchored architecture IR, and render diagrams."""
 
 import argparse
+import os
 from collections import Counter
 from contextlib import ExitStack
 import hashlib
@@ -370,7 +371,9 @@ def _deliver_bundle(args, root, ir, detail_paths):
                 requested = getattr(args, f"{kind}_cli")
                 if requested:
                     command.extend((f"--{kind}-cli", str(requested)))
-            process = subprocess.run(command, capture_output=True, text=True)
+            child_env = os.environ.copy()
+            child_env['PROJECT_DOCS_DIAGNOSTICS_NESTED'] = '1'
+            process = subprocess.run(command, capture_output=True, text=True, env=child_env)
             try:
                 report = json.loads(process.stdout)
             except ValueError:
@@ -819,4 +822,5 @@ def _render_view(args, ir, selected, exports, coverage_check, output):
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    from diagram_diagnostics import run_with_diagnostics
+    sys.exit(run_with_diagnostics(main, "architecture", sys.argv[1:]))

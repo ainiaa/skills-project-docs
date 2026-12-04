@@ -139,6 +139,72 @@ class DrawioQualityTest(unittest.TestCase):
         edge.set("style", edge.get("style").replace("exitX=0.75;exitY=0.75;", "exitX=1;exitY=0.5;"))
         self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
 
+    def test_opposite_decision_branches_sharing_bottom_port_need_review(self):
+        model = diagram(points=())
+        root = model.find("root")
+        diamond = root.find("mxCell[@id='a']")
+        diamond.set("style", "rhombus;")
+        diamond.find("mxGeometry").set("x", "240")
+        right = root.find("mxCell[@id='b']/mxGeometry")
+        right.set("y", "250")
+        add_vertex(model, "c", 20, 250, width=120, height=60)
+        first = root.find("mxCell[@id='ab']")
+        first.set("value", "")
+        first.set("style", "noEdgeStyle=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        points = first.find("mxGeometry/Array")
+        ET.SubElement(points, "mxPoint", x="300", y="205")
+        ET.SubElement(points, "mxPoint", x="440", y="205")
+        second = ET.SubElement(root, "mxCell", id="ac", source="a", target="c", edge="1", parent="1",
+                               style="noEdgeStyle=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        geometry = ET.SubElement(second, "mxGeometry", relative="1")
+        points = ET.SubElement(geometry, "Array", {"as": "points"})
+        ET.SubElement(points, "mxPoint", x="300", y="205")
+        ET.SubElement(points, "mxPoint", x="80", y="205")
+
+        report = self.check(model, flow_layout=True)
+        self.assertEqual(report["problems"], [])
+        self.assertIn("decision_split: a", " ".join(report["layoutWarnings"]))
+        self.assertEqual(report["status"], "partial")
+
+        # The equivalent horizontal layout must report the same issue.
+        rotated = ET.fromstring(ET.tostring(model))
+        for cell in rotated.findall("root/mxCell[@vertex='1']"):
+            bounds = cell.find("mxGeometry")
+            x, y = bounds.get("x"), bounds.get("y")
+            bounds.set("x", y)
+            bounds.set("y", x)
+            width, height = bounds.get("width"), bounds.get("height")
+            bounds.set("width", height)
+            bounds.set("height", width)
+        for edge in rotated.findall("root/mxCell[@edge='1']"):
+            edge.set("style", "noEdgeStyle=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;")
+            for point in edge.findall("mxGeometry/Array/mxPoint"):
+                x, y = point.get("x"), point.get("y")
+                point.set("x", y)
+                point.set("y", x)
+        self.assertIn("decision_split: a", " ".join(self.check(rotated, flow_layout=True)["layoutWarnings"]))
+
+        # Two destinations on the same side do not imply an opposite split.
+        left_geometry = root.find("mxCell[@id='c']/mxGeometry")
+        left_geometry.set("x", "520")
+        self.assertNotIn("decision_split", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
+        left_geometry.set("x", "20")
+
+        # The same shared trunk is intentional for a rectangular process node.
+        diamond.set("style", "")
+        self.assertNotIn("decision_split", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
+
+        # Opposite side ports are the preferred alternative.
+        diamond.set("style", "rhombus;")
+        first.set("style", first.get("style").replace("exitX=0.5;exitY=1;", "exitX=1;exitY=0.5;"))
+        second.set("style", second.get("style").replace("exitX=0.5;exitY=1;", "exitX=0;exitY=0.5;"))
+        self.assertNotIn("decision_split", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
+
+        # Uninspectable auto-routes must remain explicitly unchecked.
+        first.set("style", "edgeStyle=orthogonalEdgeStyle;")
+        report = self.check(model, flow_layout=True)
+        self.assertIn("automatic route", " ".join(report["unchecked"]))
+
     def test_declared_straight_route_reports_bends_and_misaligned_nodes(self):
         model = diagram(points=((200, 130), (200, 175), (330, 175), (330, 130)))
         root = model.find("root")
@@ -156,6 +222,52 @@ class DrawioQualityTest(unittest.TestCase):
         geometry = edge.find("mxGeometry")
         geometry.remove(geometry.find("Array"))
         self.assertEqual(self.check(model, flow_layout=True)["layoutWarnings"], [])
+
+    def test_short_unlabelled_node_connector_requires_review(self):
+        model = diagram(points=())
+        root = model.find("root")
+        target = root.find("mxCell[@id='b']")
+        target.set("style", "rhombus;")
+        bounds = target.find("mxGeometry")
+        bounds.set("x", "20")
+        bounds.set("y", "177")  # 17 source units between the node and the diamond.
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("value", "")
+        edge.set("style", "noEdgeStyle=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;")
+        report = self.check(model, flow_layout=True)
+        self.assertIn("edge_short: ab", " ".join(report["layoutWarnings"]))
+        self.assertEqual(report["status"], "partial")
+
+        bounds.set("y", "184")  # 24 units: at the warning boundary.
+        self.assertNotIn("edge_short", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
+        bounds.set("y", "160")  # Zero length must stay explicitly unchecked.
+        report = self.check(model, flow_layout=True)
+        self.assertIn("zero-length route", " ".join(report["unchecked"]))
+        self.assertNotIn("edge_short", " ".join(report["layoutWarnings"]))
+
+    def test_unmarked_route_with_avoidable_bends_requires_review(self):
+        model = diagram(points=((220, 130), (220, 250), (180, 250), (180, 290)))
+        root = model.find("root")
+        target = root.find("mxCell[@id='b']/mxGeometry")
+        target.set("x", "20")
+        target.set("y", "260")
+        edge = root.find("mxCell[@id='ab']")
+        edge.set("value", "")
+        edge.set("style", "noEdgeStyle=1;exitX=1;exitY=0.5;entryX=1;entryY=0.5;")
+        report = self.check(model, flow_layout=True)
+        self.assertIn("edge_extra_bends: ab", " ".join(report["layoutWarnings"]))
+
+        # A simpler route is not proposed if it would pass through another node.
+        add_vertex(model, "obstacle", 210, 265, width=20, height=20)
+        report = self.check(model, flow_layout=True)
+        self.assertNotIn("edge_extra_bends: ab", " ".join(report["layoutWarnings"]))
+
+        root.remove(root.find("mxCell[@id='obstacle']"))
+        points = edge.find("mxGeometry/Array")
+        points.clear()
+        ET.SubElement(points, "mxPoint", x="220", y="130")
+        ET.SubElement(points, "mxPoint", x="220", y="290")
+        self.assertNotIn("edge_extra_bends: ab", " ".join(self.check(model, flow_layout=True)["layoutWarnings"]))
 
     def test_inline_condition_leaves_visible_line_before_the_arrowhead(self):
         model = diagram(points=())

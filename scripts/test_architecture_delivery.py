@@ -284,6 +284,23 @@ class ArchitectureDeliveryTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "matched no source files"):
             discover_candidates(self.root, ["missing-module"])
 
+    def test_mocked_delivery_diagnostics_stay_outside_bundle(self):
+        _, _, path = self._fixture()
+        output = self.root / 'bundle'
+        engine = self.root / 'fake-renderer'
+        engine.write_text(f'#!{sys.executable}\nfrom pathlib import Path\nimport sys\n'
+                          'p=Path(sys.argv[sys.argv.index("--output")+1])\n'
+                          'p.write_text(\'<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>\')\n')
+        engine.chmod(0o755)
+        result = self._run('deliver', '--source', self.root, '--ir', path, '--output', output,
+                           '--format', 'drawio', '--export-for', 'drawio:svg', '--drawio-cli', engine)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(list(output.rglob('*.diagram-logs')))
+        logs = list(output.with_name('bundle.diagram-logs').glob('*.txt'))
+        self.assertEqual(len(logs), 1)
+        text = logs[0].read_text()
+        self.assertIn('architecture.drawio.svg=', text)
+
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_DESKTOP_TESTS") == "1" and shutil.which("drawio"),
                          "desktop acceptance requires PROJECT_DOCS_DESKTOP_TESTS=1 and draw.io")
     def test_deliver_renders_overview_and_every_detail(self):
