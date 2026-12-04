@@ -13,9 +13,33 @@ Create architecture, workflow, sequence, state, and data diagrams from repositor
 
 按[读者与用途约定](../../references/audience.md)选择讲解深度、图例与总览/细节视图；保留用户指定记法、必需标签、关系及证据，不因读者层次删改业务含义。
 
-Produce auditable diagrams from repository evidence. A short request such as “根据代码生成架构图” is sufficient. Infer scope, view, engine, and export from the available inputs. The agent interprets architecture and business meaning. Scripts validate source anchors and supported diagram semantics. Keep generated files outside the analyzed repository unless the user asks to commit them. Read [the diagram standard](../../docs/DIAGRAM_STANDARD.md) before authoring. The draw.io landscape theme and GitHub template decision are documented in [the template research](../../docs/ARCHITECTURE_TEMPLATE_RESEARCH.md).
+Keep generated files outside the analyzed repository unless the user asks to commit them. The draw.io landscape theme and GitHub template decision are documented in [the template research](../../docs/ARCHITECTURE_TEMPLATE_RESEARCH.md).
 
 Archify `explainer` 是独立的一页文档模式。用户要求项目说明页面时按[Overview 指南](https://github.com/ainiaa/skills-project-docs/blob/main/skills/project-docs-overview/SKILL.md)处理，优先读取当前快照附带的指南，或使用宿主已安装的 `project-docs-overview`。原生图脚本处理 typed JSON 图源。
+
+## 选图与引擎
+
+一句描述、已有图源或代码仓库都可以直接开始。根据描述和可用资料确定读者、范围及图要回答的问题。只有关键事实有冲突或缺失且会改变图义时，才向用户确认。方向、样式和常规导出由 Skill 决定。
+
+先按用户指定的记法、引擎和交付格式执行。修订时默认沿用已有可编辑图源。根据读者的问题选图型，再结合发布平台的渲染能力、是否交互、是否需要固定端口或分页选引擎。未指定时使用下表。指定组合无法交付时，说明具体限制并取得用户对改用其他格式或引擎的同意。
+
+| 读者要弄清什么 | 默认图型和引擎 |
+| --- | --- |
+| 一个局部流程有哪些步骤、分支或服务关系 | Mermaid 流程图或依赖图。需要 Markdown 内联渲染时，核对目标宿主是否支持所用语法和布局设置。 |
+| 系统或模块由哪些部分构成、边界和主要依赖在哪 | draw.io 架构总览（`architecture-landscape`）或所需层级的 C4。要求固定端口、折点坐标或多页图源时优先 draw.io。 |
+| 谁在何时调用谁、有哪些并行或异常返回 | PlantUML 时序图。交付明确要求在 Markdown 内联渲染且宿主支持时，简短时序可用 Mermaid。 |
+| 同一个对象有哪些状态，什么事件或条件会让它切换状态 | Mermaid 状态图。在转换线上标出触发事件和必要条件。 |
+| 跨岗位如何交接，何处审批、退回或汇合 | draw.io 泳道图。有事件、网关等正式记法要求时使用 BPMN 可视图。 |
+| 实体怎样关联、基数是什么 | ERD。标识关系有依据时用 Mermaid，仅能确认基数时用 draw.io。 |
+| 读者需要点开详情或分步浏览 | 对 Archify 已支持的图型，生成交互 HTML。 |
+
+静态图默认交付可编辑图源与 PNG。对称分流等常见布局优先复用[已验证的出图示例](references/native-diagrams.md#对称分流示例)。
+
+## 绘制与审图
+
+写图源前按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)定好阅读方向、主线、各层节点、分支、汇合和回流。把最长标签放进布局，沿每条关系确定需要固定的源端、目标端和折点。小图在工作中列出这些决定即可。按[美化规范](../../docs/DIAGRAM_STANDARD.md#美化规范)设置主题、文字和留白。
+
+先用选定的实际引擎导出到该图的工作目录，在目标展示尺寸打开成图。按[出图检查清单](references/diagram-checklist.md)先走主线与异常，再查端口、交叉、标签和裁切。先查完整张图，按原因合并问题并在同一轮修正，再重新导出和复核。最多两轮修正。同类问题再次出现时，调整整图或使用兼容且已验证的布局。交付审过的成图、同版图源和相应回执。修订旧图时保留原交付，审图通过后再更新。仍有缺陷或无法审图时，标为草稿并说明缺口。审图状态见[工具说明](references/native-diagrams.md#出图检查)。
 
 ## Workflow
 
@@ -26,20 +50,15 @@ PYTHON=python3  # 有需要时改为 python3.11 或已安装的解释器路径
 "$PYTHON" --version
 ```
 
-First distinguish a repository-current-state diagram from a concept/proposal diagram. For “根据代码／当前项目画图”, follow the source workflow below. For “按描述画 Mem0 架构／设计方案图”, use the supplied components and relationships to author a native diagram and follow the native export path below; skip repository context, inventory and source-evidence requirements. Label the deliverable as a concept/proposal based on the user's description, with assumptions separate from supplied facts. Do not claim it describes the current repository. A generic concept architecture defaults to editable draw.io + PNG; honor an explicit engine or notation. Mixed requests verify current-state claims from source and distinguish proposed additions.
-
-先按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)核对内容、规划整图，再编写图源或运行自动布局。
+First distinguish a repository-current-state diagram from a concept/proposal diagram. For “根据代码／当前项目画图”, follow the source workflow below. For “按描述画 Mem0 架构／设计方案图”, use the supplied components and relationships to author a native diagram and follow the native export path below. Label it as a concept or proposal and state any assumptions. For mixed requests, verify current-state claims from source and label proposed additions.
 
 1. Resolve this skill's real directory. The CLI is `../../scripts/generate_architecture.py` relative to that directory. Run `"$PYTHON" <cli> context --source <repo> --output <workdir>/context.json`. For a relevant symbol discovered in the first pass, repeat `--focus <qualified-method>` to include its CodeGraph callees. Do not create a CodeGraph index on the user's behalf.
 2. Inspect the complete context. `files`, `symbols`, `routes`, `configKeys`, and `tables` are never capped; scans are candidates to verify. When `codeGraph` is present, start from its structured classes, routes, and focused calls; use `codegraph explore`/`node` to follow relevant paths. A freshness warning means graph data is only a lead: verify against current source. If `knowledgeGraph` or `domainGraph` exists, use its IDs/flows as navigation and semantic draft, with the same freshness caveat. Graph calls are code facts, not automatically architecture relationships. For a large context, inspect by module without silently discarding modules.
-3. Choose a semantic profile before an engine. A short “项目／模块架构图” request defaults to `architecture-landscape`; C4, BPMN, UML sequence, and ERD follow their own notation. Write typed IR v2 using [the view contract](references/diagram-view-ir.md), cite source for every element and relation, and reserve `EXTRACTED` for labels literal on cited lines. Do not infer infrastructure or future components from examples.
-   用户未指定时，业务流程选 BPMN，调用顺序选 UML 时序图，实体关系选 ERD。架构总览、C4 和 BPMN 默认交付 draw.io 图源与 PNG，时序图默认交付 PlantUML 图源与 PNG。ERD 的标识关系有依据时用 Mermaid，仅能确认基数时用 draw.io，均另附 PNG。
-4. For a new landscape overview, run `"$PYTHON" <cli> inventory --source <repo> --output <workdir>/candidates.json` (use `--scope-prefix` only for an explicit module scope). Review every generated candidate and its `members` against current source and CodeGraph, add source-backed `manualCandidates` for important relationships the scanner missed, and give each candidate one `overview`, `detail`, or reasoned `excluded` decision. A mapped element or relation must cite every member line of that candidate. Usage candidates require a relation and detail decisions require nearby detail IRs. See [the coverage schema](references/diagram-view-ir.md). Do not exclude an in-scope dependency merely to reduce density.
-5. For a new landscape, run `"$PYTHON" <cli> validate --source <repo> --ir <workdir>/architecture-ir.json --strict-coverage`, then `"$PYTHON" <cli> deliver --source <repo> --ir <workdir>/architecture-ir.json --output <workdir>/bundle --format drawio --export-for drawio:png`. `deliver` renders every declared detail before publishing the bundle. `coverageCheck: pass` confirms the inventory and reviewed candidate mappings. For other profiles use `render` and the selected official engine. Supported exports remain Mermaid/PlantUML `svg|png|pdf`, draw.io `svg|png|jpg|pdf`, and Archify `svg|png|jpg|webp|webm|pdf`. Unsupported combinations fail rather than silently changing notation.
+3. If [the view contract](references/diagram-view-ir.md) supports the selected view and engine, write its typed IR v2 profile. Cite source for every element and relation. Use `EXTRACTED` for labels literal on cited lines. Otherwise use the native path below and preserve the selected engine and source evidence.
+4. For a new draw.io `architecture-landscape`, run `"$PYTHON" <cli> inventory --source <repo> --output <workdir>/candidates.json` (use `--scope-prefix` only for an explicit module scope). Review every generated candidate and its `members` against current source and CodeGraph, add source-backed `manualCandidates` for important relationships the scanner missed, and give each candidate one `overview`, `detail`, or reasoned `excluded` decision. A mapped element or relation must cite every member line of that candidate. Usage candidates require a relation and detail decisions require nearby detail IRs. See [the coverage schema](references/diagram-view-ir.md). Do not exclude an in-scope dependency merely to reduce density.
+5. For a new draw.io `architecture-landscape`, run `"$PYTHON" <cli> validate --source <repo> --ir <workdir>/architecture-ir.json --strict-coverage`, then `"$PYTHON" <cli> deliver --source <repo> --ir <workdir>/architecture-ir.json --output <workdir>/bundle --format drawio --export-for drawio:png`. `deliver` renders every declared detail before publishing the bundle. `coverageCheck: pass` confirms the inventory and reviewed candidate mappings. For other IR profiles use `render` and the selected official engine. Supported exports remain Mermaid/PlantUML `svg|png|pdf`, draw.io `svg|png|jpg|pdf`, and Archify `svg|png|jpg|webp|webm|pdf`. Unsupported combinations fail rather than silently changing notation.
    If the selected official renderer is missing, run `"$PYTHON" <repository>/scripts/install_renderers.py --auto --engine <engine>` once and retry. This uses the shared Codex/Claude Code renderer setup. An explicit `install.sh --no-engines` disables this automatic step; report that choice or an installation error instead of silently switching engines or export formats.
 6. Inspect `drawioQuality` before treating a draw.io output as checked. Failures stop rendering. Resolve `layoutWarnings` in authored flows and inspect the geometry listed as `unchecked` in the export. Text measurements are estimates. `geometryCheck: pass` remains the landscape card-bounds check. The landscape limit is 12 elements and 12 relations per view, so split dense diagrams with traceable candidate decisions. Keep required labels and relationships in the delivered views.
-
-所有引擎的原生图和生成图都按[出图检查清单](references/diagram-checklist.md)审图和交付。审图状态见[工具说明](references/native-diagrams.md#出图检查)。
 
 ## Official native diagrams outside IR v2
 

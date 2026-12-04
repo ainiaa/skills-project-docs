@@ -77,18 +77,58 @@ For a source-backed Mermaid flowchart, give each relationship its own statement.
 
 先按[绘图规范](../../../docs/DIAGRAM_STANDARD.md#绘图要求)核对内容、规划整图，再用下表的引擎能力落实布局。
 
-| Engine | Authoring controls to use when the first export is hard to follow |
+| Engine | Layout controls to use when authoring |
 | --- | --- |
 | draw.io | Align branch stages explicitly. Use fixed ports and explicit waypoints for crowded splits and merges. Keep shared terminal stubs short and check the actual placement of offset edge labels. |
-| Mermaid | Set the direction for the expected display width. Adjust local flowchart node/rank spacing and wrap or shorten labels while retaining every condition. For an interleaved merge, use a linked detail view or repeat a terminal reference with the same explicit identity on each branch when its subsequent behavior is unchanged. Preserve one logical outcome and every relation in the evidence. |
-| PlantUML | Keep conditions on activity branches and use the notation's branch and grouping constructs. Where the syntax permits directional links, use them selectively around the crowded merge. Check label placement after a line-style change. |
+| Mermaid | Set the direction for the expected display width. Check the rendering host before using version-specific layout settings. Adjust node and rank spacing or wrap labels wherever the active layout supports it. For an interleaved merge, use a linked detail view or repeat a terminal reference with the same explicit identity on each branch when its subsequent behavior is unchanged. Preserve one logical outcome and every relation in the evidence. |
+| PlantUML | In sequence diagrams, order participants along the call path and use `alt`, `opt` or `par` as the interaction requires. Give long message labels horizontal space. In activity diagrams, keep conditions on the relevant branches and use selective directional links for crowded merges. |
 | Archify | Use workflow lanes and columns to establish order, and declare `mainPath` when supported by the evidence. Align shared outcomes with the branch exits, then use `fromSide`, `toSide` or an available route preset for remaining conflicts. Inspect official `compositionIssues` even when the standard profile succeeds. Use the existing showcase profile when its stricter composition checks suit the requested workflow. |
+
+### 对称分流示例
+
+订单服务同步调用库存服务，并发出由通知服务消费的消息。布局采用订单在上、库存和队列同层、通知在队列正下方的排法。两条边可以共用源端短线时，按[对称分流规范](../../../docs/DIAGRAM_STANDARD.md#对称分流)排线，并保留三个关系标签。
+
+**Mermaid。** 已用本项目支持的 Mermaid 12.0 环境导出验证。用 ELK 的 `mergeEdges` 允许共用出线，`straightenEdges` 收掉端口附近的小折返。图源仍只声明实际业务节点和关系。如果关系、标签或宿主版本发生变化，按这次的实际导出重新审图。[Mermaid 布局说明](https://mermaid.js.org/config/layouts.html)
+
+状态图里同一状态向下分出对称支线时，也可以复用这组 ELK 设置。沿用状态图记法，并在转换线上保留触发事件和必要条件。
+
+```mermaid
+---
+config:
+  layout: elk
+  elk:
+    mergeEdges: true
+    straightenEdges: true
+  theme: base
+  themeVariables:
+    fontFamily: 'PingFang SC, Noto Sans CJK SC, Microsoft YaHei, sans-serif'
+    fontSize: '20px'
+    lineColor: '#28776e'
+    edgeLabelBackground: '#ffffff'
+  themeCSS: |
+    .flowchart-link { stroke-width: 2px; }
+---
+flowchart TB
+    order("订单服务")
+    stock["库存服务"]
+    queue["消息队列"]
+    notify["通知服务"]
+    order -->|同步调用| stock
+    order -->|发布消息| queue
+    queue -->|消费消息| notify
+    classDef primary fill:#def5ee,stroke:#0d8b7e,color:#0f2746,stroke-width:2px;
+    classDef dependency fill:#f2f8fb,stroke:#65859c,color:#0f2746,stroke-width:2px;
+    class order primary;
+    class stock,queue,notify dependency;
+```
+
+**draw.io。** 两条边固定从同一个 `exitX=0.5;exitY=1` 出线，分别以 `entryX=0.5;entryY=0` 进框。使用 `noEdgeStyle=1` 和显式折点。两个分支的首个折点重合，第二个折点各在目标顶边中央的正上方。两个折点等高，下行段留出标签及箭头的空间。队列到通知的连线使用固定端口直连。
 
 ### 出图检查
 
-用[出图检查清单](diagram-checklist.md)逐张核对最新导出。
+用[出图检查清单](diagram-checklist.md)逐张核对工作目录里的最新导出。更新已有图时，将工作目录与当前交付目录分开。渲染成功后仍须审图，通过后再交付同一批次的图源、导出文件和回执。
 
-几何、引擎和实际审图结果分别记录。脚本输出 `visualReview: required` 表示待审。审图后记录 `visualReview: passed`、`failed` 或 `skipped`，未通过或无法查看时注明原因。反复出现的布局问题先调整整图，再重新导出。
+几何、引擎和实际审图结果分别记录。脚本输出 `visualReview: required` 表示待审。审图后记录 `visualReview: passed`、`failed` 或 `skipped`，未通过或无法查看时注明原因。交付时以审过的最新导出为准。出现第二次同类问题时，优先调整整图或复用已验证的布局，再按既定修正上限复验。
 
 ## Publication to an output directory
 
