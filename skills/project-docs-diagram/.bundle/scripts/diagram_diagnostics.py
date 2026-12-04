@@ -79,9 +79,17 @@ def _write_log(kind, argv, exit_code, report, stderr=''):
         return
     dest = Path(output).absolute()
     logdir = dest.with_name(dest.name + '.diagram-logs')
+    if not dest.parent.is_dir():
+        ancestor = dest.parent
+        while not ancestor.exists() and ancestor != ancestor.parent:
+            ancestor = ancestor.parent
+        if not ancestor.is_dir():
+            raise OSError('diagnostic ancestor is not a directory')
+        token = hashlib.sha256(os.fsencode(dest)).hexdigest()[:12]
+        logdir = ancestor / f'diagram-{token}.diagram-logs'
     if logdir.is_symlink():
         raise OSError('diagnostic directory is a symbolic link')
-    logdir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    logdir.mkdir(mode=0o700, exist_ok=True)
     views = report.get('views') if isinstance(report.get('views'), dict) else {}
     quality_items = [item for item in [report.get('drawioQuality'), *[
         view.get('drawioQuality') for view in views.values() if isinstance(view, dict)]] if isinstance(item, dict)]

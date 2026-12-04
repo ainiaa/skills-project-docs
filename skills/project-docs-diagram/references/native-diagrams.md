@@ -134,6 +134,8 @@ flowchart TB
 
 `render_native_diagram.py` 和 `generate_architecture.py` 的 `render` / `deliver` 将每次运行的独立 UTF-8 TXT 日志写到 `<输出路径>.diagram-logs/`，包括失败退出；日志不替代渲染回执或视觉审查，且不复制图文、完整路径、原始错误正文或环境变量。记录运行时间、退出码、引擎、检查状态、告警代码、已识别的产物名及输入摘要。日志写入失败会提示，但不改变出图命令的退出结果。提供日志供排查前先检查其内容。
 
+若输出路径的上级目录尚不存在，日志写入最近已有上级目录下的 `diagram-<输出路径摘要>.diagram-logs/`，不为日志创建原本不存在的输出上级目录。
+
 模型、思考强度、Skill、版本和单引擎版本只有在宿主或调用者有明确、可靠信息时，才分别通过 `PROJECT_DOCS_MODEL`、`PROJECT_DOCS_REASONING_EFFORT`、`PROJECT_DOCS_SKILL`、`PROJECT_DOCS_SKILL_VERSION`、`PROJECT_DOCS_ENGINE_VERSION` 传入；这些值标为 `declared`，不等于工具认证。不能确认时留空，日志为未知；不能猜或把密钥、正文填入这些字段。多引擎时引擎版本为未知。
 
 未经过上述脚本的手工出图，在图实际保存及审查后使用同快照的 `scripts/diagram_diagnostics.py --output <输出路径> --engine svg --status passed --visual-review passed` 留本地记录；未审选 `required`，失败选 `failed`。手工状态为声明，不是渲染器或自动检查的证明。脚本不启动桌面应用。保留多轮记录，不覆盖旧日志。

@@ -78,6 +78,17 @@ class DiagramDiagnosticsTest(unittest.TestCase):
         self.assertEqual(log['failure_category'], 'invalid_input')
         self.assertNotIn('/sensitive', json.dumps(log))
 
+    def test_failure_does_not_create_missing_output_parent(self):
+        output = self.output / 'nested' / 'diagram'
+        args = ['--engine', 'drawio', '--input', '/sensitive/missing.drawio', '--output', str(output)]
+        script = Path(__file__).with_name('render_native_diagram.py')
+        result = subprocess.run([sys.executable, '-B', str(script), *args], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.output.exists())
+        logs = list(Path(self.tmp.name).glob('*.diagram-logs/*.txt'))
+        self.assertEqual(len(logs), 1)
+        self.assertIn('status: failed', logs[0].read_text())
+
     def test_manual_svg_records_declared_review_without_desktop(self):
         script = Path(__file__).with_name('diagram_diagnostics.py')
         result = subprocess.run([sys.executable, '-B', str(script), '--engine', 'svg', '--output', str(self.output),
