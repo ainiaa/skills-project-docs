@@ -2,12 +2,14 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 
 SCRIPT = Path(__file__).with_name("render_native_diagram.py")
@@ -917,6 +919,62 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertEqual(receipt["sourceEvidence"], "not_checked")
         self.assertIn(str((self.output / "diagram.mermaid.png").resolve()), receipt["artifacts"])
         self.assertTrue((self.output / "diagram.mmd").read_text().startswith("classDiagram"))
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_official_mermaid_fork_example_shares_port_and_aligns_branches(self):
+        guide = SCRIPT.parent.parent / "skills/project-docs-diagram/references/native-diagrams.md"
+        example = re.search(r"^```mermaid\n(.*?)^```", guide.read_text(encoding="utf-8"), re.M | re.S)
+        self.assertIsNotNone(example, "The rendered fork example must be available in the guide")
+        source = self.root / "fork.mmd"
+        source.write_text(example.group(1), encoding="utf-8")
+        executable = os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc")
+        result = self.render("mermaid", source, "--engine-cli", executable, "--export", "svg")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+        svg = ET.parse(self.output / "diagram.mermaid.svg").getroot()
+        paths = {node.attrib["data-id"]: node for node in svg.iter()
+                 if "flowchart-link" in node.get("class", "").split()}
+        labels = {node.get("data-id"): "".join(node.itertext()).strip() for node in svg.iter()
+                  if node.get("class") == "label" and node.get("data-id") in paths}
+        self.assertEqual(labels, {
+            "L_order_stock_0": "同步调用",
+            "L_order_queue_0": "发布消息",
+            "L_queue_notify_0": "消费消息",
+        })
+        markers = {node.get("id") for node in svg.iter("{http://www.w3.org/2000/svg}marker")}
+        number = re.compile(r"-?\d+(?:\.\d+)?")
+
+        def arrow_points(edge):
+            path = paths[edge]
+            marker = path.get("marker-end", "").removeprefix("url(#").removesuffix(")")
+            self.assertIn(marker, markers, edge)
+            coords = [float(value) for value in number.findall(path.attrib["d"])]
+            return list(zip(coords[::2], coords[1::2]))
+
+        left = arrow_points("L_order_stock_0")
+        right = arrow_points("L_order_queue_0")
+        centers = {}
+        for node in svg.iter():
+            if "node" in node.get("class", "").split():
+                name = node.attrib["id"].rsplit("-", 2)[1]
+                centers[name] = float(number.search(node.attrib["transform"])[0])
+        self.assertEqual(left[0], right[0])
+        self.assertAlmostEqual(left[0][0], centers["order"])
+        self.assertEqual(left[0][0], left[1][0])
+        self.assertEqual(right[0][0], right[1][0])
+        self.assertLess(left[-1][0], left[0][0])
+        self.assertGreater(right[-1][0], right[0][0])
+        self.assertEqual(len(left), len(right))
+        for (left_x, left_y), (right_x, right_y) in zip(left, right):
+            self.assertAlmostEqual(left_x + right_x, 2 * left[0][0])
+            self.assertAlmostEqual(left_y, right_y)
+        self.assertEqual(left[-2][0], left[-1][0])
+        self.assertEqual(right[-2][0], right[-1][0])
+        self.assertAlmostEqual(left[-1][0], centers["stock"])
+        self.assertAlmostEqual(right[-1][0], centers["queue"])
+        self.assertAlmostEqual(right[-1][0], centers["notify"])
+        self.assertTrue(all(x == right[-1][0] for x, _ in arrow_points("L_queue_notify_0")))
 
     @unittest.skipUnless(os.environ.get("PLANTUML_OFFICIAL_CLI") or shutil.which("plantuml"),
                          "official PlantUML CLI unavailable")
