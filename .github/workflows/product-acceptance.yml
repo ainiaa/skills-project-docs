@@ -12,6 +12,8 @@ jobs:
       PRODUCT_SCREENSHOT_DIR: ${{ github.workspace }}/.product-screenshots
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -41,10 +43,11 @@ jobs:
         run: env PYTHONPATH=scripts python3 -m unittest scripts.test_install scripts.test_update scripts.test_product_npx_installer scripts.test_native_diagrams scripts.test_archify_native_types scripts.test_generate_api_docs
       - name: Product contracts, frozen fixtures and installation regressions
         run: |
+          python3 scripts/sync_diagram.py --check --verify-upstream
           python3 scripts/build_npx_bundles.py --check
           skills_cli_version="$(node -p 'require("./package.json").config.skills_cli_version')"
           npx -y "skills@$skills_cli_version" --version
-          PROJECT_DOCS_NPX_TEST=1 python3 -m unittest scripts.test_npx_install
+          PROJECT_DOCS_NPX_TEST=1 python3 -m unittest scripts.test_npx_install scripts.test_diagram_extraction
           python3 -m unittest discover -s scripts -p test_coverage_scope.py
           python3 -m pytest scripts/test_product_docs.py scripts/test_product_split.py scripts/test_product_dependencies.py scripts/test_product_bundle.py scripts/test_product_behavior_eval.py scripts/test_product_handoff.py scripts/test_product_evidence.py scripts/test_product_inputs.py scripts/test_product_revision.py scripts/test_product_npx_installer.py scripts/test_lifecycle_record.py scripts/test_lifecycle_relations.py scripts/test_lifecycle_quality.py scripts/test_lifecycle_handoff.py scripts/test_lifecycle_checklist.py --cov --cov-fail-under=90
           python3 -m unittest discover -s evals/product -p 'test_*.py'

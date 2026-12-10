@@ -20,7 +20,8 @@ RUNTIME_DOCS = {
     "engineering-ownership.md",
 }
 REPOSITORY_SCRIPTS = {
-    "build_npx_bundles.py", "product_behavior_eval.py", "run_lifecycle_pilot.py", "update_project_docs.py",
+    "build_npx_bundles.py", "product_behavior_eval.py", "run_lifecycle_pilot.py",
+    "sync_diagram.py", "update_project_docs.py",
 }
 PRODUCT_JOURNEY = Path("skills/project-docs-product/assets/examples/access-request")
 PRODUCT_JOURNEY_FILES = {"input.md", "journey.test.mjs", "prd.md", "prototype.html", "review.md"}
@@ -41,14 +42,14 @@ IMAGE_VALIDATION = script_paths("png_validation.py", "export_file_checks.py", "d
 DIAGRAM_RUNTIME = DISCOVERY | IMAGE_VALIDATION | script_paths(
     "architecture_candidates.py", "architecture_ir.py", "architecture_landscape.py", "architecture_renderers.py",
     "codegraph_context.py", "diagram_diagnostics.py", "diagram_profiles.py", "drawio_quality.py", "engine_paths.py", "export_archify.mjs",
-    "generate_architecture.py", "install_renderers.py", "lifecycle_record.py", "render_native_diagram.py",
+    "generate_architecture.py", "install_renderers.py", "publication_files.py", "render_native_diagram.py",
 ) | {"docs/DIAGRAM_STANDARD.md", "skills/project-docs-diagram/references"}
 DIAGRAM = DIAGRAM_RUNTIME | {
     "docs/ARCHITECTURE_TEMPLATE_RESEARCH.md", "docs/RENDERER_CAPABILITY_AUDIT.md",
     "skills/project-docs-diagram/SKILL.md",
 }
 CHECKPOINT = IMAGE_VALIDATION | script_paths(
-    "lifecycle_checklist.py", "lifecycle_quality.py", "lifecycle_record.py", "lifecycle_test_runner.py",
+    "lifecycle_checklist.py", "lifecycle_quality.py", "lifecycle_record.py", "lifecycle_test_runner.py", "publication_files.py",
     "drawio_quality.py", "engine_paths.py", "product_browser.mjs", "product_bundle.py", "product_inputs.py",
     "requirements-product.txt", "validate_product_doc.py",
 ) | {

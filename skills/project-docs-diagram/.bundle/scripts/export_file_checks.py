@@ -8,7 +8,13 @@ import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+if __package__:
+    from .png_validation import png_file_valid
+else:
+    from png_validation import png_file_valid
 
+
+READ_CHECKED_EXPORTS = {"jpg", "pdf", "webp", "webm"}
 PDF_REFERENCE = rb"(\d+)\s+(\d+)\s+R"
 SVG_NAMESPACE = "{http://www.w3.org/2000/svg}"
 SVG_ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[%a-zA-Z]+)?(?:\s*!important)?")
@@ -460,3 +466,19 @@ def check_export_readability(path, fmt):
         if result.returncode:
             return {"status": "fail", "reader": reader, "problem": f"{label} reader rejected the file"}
     return {"status": "verified", "reader": reader}
+
+
+def check_export(path, fmt, *, checks=None, expected_pages=None):
+    if fmt == "png":
+        return None if png_file_valid(path) else "renderer did not produce a valid PNG file"
+    if fmt == "svg":
+        return None if svg_export_valid(path, require_namespace=True) else "invalid SVG or no drawable content"
+    if fmt in READ_CHECKED_EXPORTS:
+        receipt = check_export_readability(path, fmt)
+        if expected_pages is not None and receipt.get("pages", expected_pages) != expected_pages:
+            pages = receipt["pages"]
+            receipt.update(status="fail", problem=f"expected {expected_pages} PDF pages, read {pages}")
+        if checks is not None:
+            checks.update(receipt)
+        return receipt.get("problem")
+    return f"renderer did not produce a valid {fmt.upper()} file"

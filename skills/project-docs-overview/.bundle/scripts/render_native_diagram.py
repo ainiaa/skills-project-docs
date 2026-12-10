@@ -3,15 +3,12 @@
 
 import argparse
 from contextlib import ExitStack
-import ctypes
 from dataclasses import dataclass
-import errno
 import hashlib
 import json
 import os
 import re
 import shutil
-import stat
 import subprocess
 import sys
 import tempfile
@@ -21,10 +18,10 @@ from pathlib import Path
 from architecture_ir import _check_evidence
 from diagram_render_receipt import PLANTUML_INCLUDE, render_receipt
 from drawio_quality import check_drawio_quality, drawio_material, read_drawio_pages
-from generate_architecture import (EXPORT_FORMATS, READ_CHECKED_EXPORTS, _check_diagram, _check_export,
-                                   _relocate_archify_receipt, _render_export)
+from generate_architecture import EXPORT_FORMATS, _check_diagram, _relocate_archify_receipt, _render_export
 from engine_paths import find_engine, prepare_runtime
-from export_file_checks import drawio_svg_content
+from export_file_checks import READ_CHECKED_EXPORTS, check_export as _check_export, drawio_svg_content
+from publication_files import _cleanup_or_warn, _directory_state, _exchange_directories, _record_lock
 from python_runtime import require_python
 
 
@@ -559,47 +556,7 @@ def _write_native_index(directory, engines):
     (directory / NATIVE_INDEX).write_text(json.dumps(content, sort_keys=True) + "\n", encoding="utf-8")
 
 
-def _directory_state(root):
-    """Track writes and path changes without following links or hashing copied files."""
-    top = root.lstat()
-    entries = {}
-    pending = [root]
-    while pending:
-        for path in pending.pop().iterdir():
-            item = path.lstat()
-            entries[path.relative_to(root)] = (item.st_dev, item.st_ino, item.st_mode, item.st_size,
-                                               item.st_mtime_ns, item.st_ctime_ns)
-            if stat.S_ISDIR(item.st_mode):
-                pending.append(path)
-    # An exchange itself changes the root's ctime.
-    return (top.st_dev, top.st_ino, top.st_mode, top.st_mtime_ns), entries
-
-
-def _exchange_directories(staged, destination):
-    """Commit two populated directories with the filesystem's atomic swap."""
-    libc = ctypes.CDLL(None, use_errno=True)
-    left, right = os.fsencode(staged), os.fsencode(destination)
-    if sys.platform == 'darwin' and hasattr(libc, 'renamex_np'):
-        swap = libc.renamex_np
-        swap.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        result = swap(left, right, 2)  # RENAME_SWAP
-    elif sys.platform == 'linux' and hasattr(libc, 'renameat2'):
-        swap = libc.renameat2
-        swap.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
-        result = swap(-100, left, -100, right, 2)  # AT_FDCWD, RENAME_EXCHANGE
-    else:
-        raise OSError(errno.ENOTSUP, 'atomic directory swap unavailable; use a new output directory')
-    if result != 0:
-        code = ctypes.get_errno()
-        message = os.strerror(code)
-        if code in (errno.ENOTSUP, errno.ENOSYS, errno.EINVAL, errno.EXDEV):
-            message += '; atomic directory swap unavailable; use a new output directory'
-        raise OSError(code, message, destination)
-
-
 def main(argv=None):
-    from lifecycle_record import _cleanup_or_warn, _record_lock
-
     require_python()
     prepare_runtime()
     parser = argparse.ArgumentParser(description=__doc__)

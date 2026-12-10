@@ -404,6 +404,14 @@ Skill 会定位源码并运行生成器；完整交付物包括 Markdown、Postm
 
 ## 使用 Project Docs Diagram
 
+绘图源码、问题反馈和独立发布见 [Project Docs Diagram](https://github.com/ainiaa/skills-project-docs-diagram)。只需要绘图时，可以从独立仓安装 `project-docs-diagram`。整套安装会随包提供经过兼容验证的绘图版本，原有 Skill 名称和用法继续适用。
+
+```bash
+npx skills@1.7.6 add ainiaa/skills-project-docs-diagram --skill project-docs-diagram -g -a codex
+```
+
+已经通过套件安装绘图 Skill 时，继续升级套件即可。需要改由独立仓更新时，先用原安装方式移除同一宿主和作用域下的旧绘图入口，再运行上面的安装命令。保留用户修改过的副本，并在切换前备份；项目内的图源和回执可以继续使用。
+
 在 Codex 或 Claude Code 中说“根据代码生成架构图”即可开始。Skill 按用途选图型和引擎，再按[绘图规范](docs/DIAGRAM_STANDARD.md)规划整图。明确要求 C4、流程图、泳道图、时序图或其他图型时，会采用对应记法。
 
 可以直接说目标，也可以显式触发 Skill 并指定引擎、图型、导出格式。下列示例使用 Codex 的 `$project-docs-diagram`；在 Claude Code 中将其写作 `/project-docs-diagram`：
@@ -442,6 +450,8 @@ Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生
 - [变更日志](CHANGELOG.md)
 
 ## 开发与验证
+
+绘图运行文件由 [`diagram-upstream.json`](diagram-upstream.json) 记录的上游固定版本生成。先在绘图仓提交和发布，再在套件仓使用 `python3 scripts/sync_diagram.py --update <tag> --commit <完整提交>` 显式升级。用 `python3 scripts/sync_diagram.py --check` 离线核对，随后重建安装快照并运行套件回归。
 
 修改已纳入 Git 的运行脚本、资料或 Skill 后，运行 `python3 scripts/build_npx_bundles.py` 更新七份安装快照，使用 `--check` 检查一致性。专用入口按实际依赖打包。Product 保留聚焦取证、原生图、阶段检查和原型旅程，Overview 保留架构交付所用的 Diagram，Engineering 保留阶段检查与证据交接。Lifecycle 自带阶段取证、Product、Engineering 和 Diagram，独立的 API 文档及 Overview 交付由对应 Skill 或统一入口提供。统一入口保留全部专业路由。原型演练样例随 Product 专包分发。安装包外的说明链接到源码仓库。开发回归、发布评测、案例库和审计归档集中在源码仓库。快照内入口改名为 `GUIDE.md`，避免宿主重复发现。新增资源需先纳入 Git 跟踪，再生成快照。
 

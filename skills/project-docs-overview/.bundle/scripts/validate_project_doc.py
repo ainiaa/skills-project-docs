@@ -9,7 +9,7 @@ import tempfile
 from pathlib import Path
 
 from diagram_render_receipt import file_sha256, validate_render_binding
-from generate_architecture import _check_export
+from export_file_checks import check_export
 
 
 TEMPLATES = {
@@ -252,7 +252,7 @@ def _architecture_diagram_problems(sections, document, check_diagrams=False, sou
                         valid = file.read(6) in (b"GIF87a", b"GIF89a")
                     error = None if valid else "invalid GIF"
                 else:
-                    error = _check_export(path, "jpg" if path.suffix.lower() == ".jpeg" else path.suffix.lower()[1:])
+                    error = check_export(path, "jpg" if path.suffix.lower() == ".jpeg" else path.suffix.lower()[1:])
             except OSError as failure:
                 error = str(failure)
             if error:

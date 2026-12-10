@@ -14,6 +14,9 @@ from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
 CHINESE_DOCS = "https://github.com/ainiaa/skills-project-docs/blob/main/README.zh-CN.md"
+SKILL_CHINESE_DOCS = {
+    "project-docs-diagram": "https://github.com/ainiaa/skills-project-docs-diagram/blob/main/README.md",
+}
 
 
 class PublicDocsTests(unittest.TestCase):
@@ -118,7 +121,7 @@ class PublicDocsTests(unittest.TestCase):
                 self.assertTrue(heading.startswith("# "))
                 self.assertRegex(introduction, r"[A-Za-z]")
                 self.assertNotRegex(introduction, r"[\u4e00-\u9fff]")
-                self.assertIn(f"]({CHINESE_DOCS})", language_link)
+                self.assertIn(f"]({SKILL_CHINESE_DOCS.get(entry.parent.name, CHINESE_DOCS)})", language_link)
 
     def test_packaged_guides_keep_chinese_documentation_links(self):
         bundles = sorted((ROOT / "skills").glob("project-docs*/.bundle"))
@@ -131,7 +134,7 @@ class PublicDocsTests(unittest.TestCase):
                     link = re.search(r"\[中文文档 / Chinese documentation\]\(([^)]+)\)",
                                      guide.read_text())
                     self.assertIsNotNone(link)
-                    self.assertEqual(link.group(1), CHINESE_DOCS)
+                    self.assertEqual(link.group(1), SKILL_CHINESE_DOCS.get(guide.parent.name, CHINESE_DOCS))
 
     def test_product_domain_references_are_available_from_all_distributed_guides(self):
         source = ROOT / "skills/project-docs-product"

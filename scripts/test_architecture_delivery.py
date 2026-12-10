@@ -672,7 +672,7 @@ class ArchitectureDeliveryTest(unittest.TestCase):
         stage.mkdir(parents=True)
         (stage / "generated.md").write_text("new artifact")
         old = _directory_state(output)
-        with patch("render_native_diagram._directory_state", side_effect=[old, old, OSError("unreadable")]):
+        with patch("generate_architecture._directory_state", side_effect=[old, old, OSError("unreadable")]):
             with self.assertRaisesRegex(OSError, "recover edits"):
                 _publish_bundle(stage, output, {})
         backup, = self.root.glob("architecture-recovery-*/previous")

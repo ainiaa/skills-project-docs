@@ -25,8 +25,8 @@ from diagram_profiles import CAPABILITIES, render_view, validate_companion_views
 from diagram_render_receipt import render_receipt
 from drawio_quality import check_drawio_quality, read_drawio_pages
 from engine_paths import find_engine, prepare_runtime
-from export_file_checks import check_export_readability, svg_export_valid
-from png_validation import png_file_valid
+from export_file_checks import READ_CHECKED_EXPORTS, check_export as _check_export, svg_export_valid
+from publication_files import _cleanup_or_warn, _directory_state, _exchange_directories, _record_lock
 from python_runtime import require_python
 
 EXPORT_FORMATS = {
@@ -35,7 +35,6 @@ EXPORT_FORMATS = {
     "drawio": ("svg", "png", "jpg", "pdf"),
     "archify": ("svg", "png", "jpg", "webp", "pdf", "webm"),
 }
-READ_CHECKED_EXPORTS = {"jpg", "pdf", "webp", "webm"}
 NATIVE_FILENAMES = {
     "mermaid": "architecture.mmd",
     "plantuml": "architecture.puml",
@@ -104,22 +103,6 @@ def _check_diagram(kind, executable, source, svg_target=None, *, drawio_args=(),
         except (OSError, ET.ParseError, subprocess.TimeoutExpired) as error:
             return str(error)
     return None
-
-
-def _check_export(path, fmt, *, checks=None, expected_pages=None):
-    if fmt == "png":
-        return None if png_file_valid(path) else "renderer did not produce a valid PNG file"
-    if fmt == "svg":
-        return None if svg_export_valid(path, require_namespace=True) else "invalid SVG or no drawable content"
-    if fmt in READ_CHECKED_EXPORTS:
-        receipt = check_export_readability(path, fmt)
-        if expected_pages is not None and receipt.get("pages", expected_pages) != expected_pages:
-            pages = receipt["pages"]
-            receipt.update(status="fail", problem=f"expected {expected_pages} PDF pages, read {pages}")
-        if checks is not None:
-            checks.update(receipt)
-        return receipt.get("problem")
-    return f"renderer did not produce a valid {fmt.upper()} file"
 
 
 def _render_export(kind, executable, source, target, fmt, *, drawio_args=(), checks=None, expected_pages=None):
@@ -213,9 +196,6 @@ def _previous_render_files(output):
 
 
 def _publish_bundle(stage, output, inputs, verify_source=None, cleanup_warnings=None, *, single_view=False):
-    from lifecycle_record import _cleanup_or_warn, _record_lock
-    from render_native_diagram import _directory_state, _exchange_directories
-
     with _record_lock(output.with_name(output.name + ".architecture-publish"), cleanup_warnings):
         if output.is_symlink() or (output.exists() and not output.is_dir()):
             raise OSError("architecture output must be an ordinary directory")
@@ -277,8 +257,6 @@ def _publish_bundle(stage, output, inputs, verify_source=None, cleanup_warnings=
 
 def _deliver_bundle(args, root, ir, detail_paths):
     """Render the overview and all declared details before publishing a bundle."""
-    from lifecycle_record import _cleanup_or_warn
-
     output = args.output.resolve()
     source_ir = args.ir.resolve()
     base = source_ir.parent
@@ -606,8 +584,6 @@ def _relocate_archify_receipt(stage, destination, receipt, *, stem="architecture
 
 
 def _render_and_publish(args, root, ir, selected, exports, coverage_check, details):
-    from lifecycle_record import _cleanup_or_warn
-
     destination = args.output.resolve()
     source = args.ir.resolve()
     warnings = []
