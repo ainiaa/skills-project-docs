@@ -33,13 +33,13 @@ Archify `explainer` 是独立的一页文档模式。用户要求项目说明页
 | 实体怎样关联、基数是什么 | ERD。标识关系有依据时用 Mermaid，仅能确认基数时用 draw.io。 |
 | 读者需要点开详情或分步浏览 | 对 Archify 已支持的图型，生成交互 HTML。 |
 
-静态图默认交付可编辑图源与 PNG。对称分流等常见布局优先复用[已验证的出图示例](references/native-diagrams.md#对称分流示例)。
+静态图默认交付可编辑图源与 PNG。同一张流程图统一选一种走线风格，可参考[苹果入库全曲线示例](references/native-diagrams.md#苹果入库全曲线示例)或[正交折线的对称分流示例](references/native-diagrams.md#对称分流示例)。
 
 ## 绘制与审图
 
-写图源前按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)定好阅读方向、主线、各层节点、分支、汇合和回流。把最长标签放进布局，按目标展示尺寸安排节点间距，沿每条关系确定源端、目标端和必要折点：箭头前留出可见线段，相同避障和端口条件下不增加无意义的折返。绘制时直接使用这些决定，不能等审图后才考虑。小图在工作中列出这些决定即可。按[美化规范](../../docs/DIAGRAM_STANDARD.md#美化规范)设置主题、文字和留白。
+写图源前按[绘图规范](../../docs/DIAGRAM_STANDARD.md#绘图要求)选定阅读方向、走线风格和端口，为每个分支列出「源节点 → 条件或动作 → 目标节点」。布局给最长标签和箭头前的线身留出空间。小图可直接在工作中列出这些决定。
 
-先用选定的实际引擎导出到该图的工作目录，在目标展示尺寸打开成图。按[出图检查清单](references/diagram-checklist.md)先走主线与异常，再查判断框每个分支的出线顶点和去向、汇合、标签及裁切；自动布局尤其要检查左右分支是否挤在同一出口。几何检查通过或未报警不等于视觉审查通过。先查完整张图，按原因合并问题并在同一轮修正，再重新导出和复核。最多两轮修正。同类问题再次出现时，调整整图或使用兼容且已验证的布局。交付审过的成图、同版图源和相应回执。修订旧图时保留原交付，审图通过后再更新。仍有缺陷或无法审图时，标为草稿并说明缺口，不把渲染成功写成审图通过。审图状态见[工具说明](references/native-diagrams.md#出图检查)。
+用选定引擎导出，在目标展示尺寸按[出图检查清单](references/diagram-checklist.md)审图。按[出图检查流程](references/native-diagrams.md#出图检查)修正、复验和记录结果，再交付成图、同版图源及回执。
 
 绘图诊断日志按[本地日志约定](references/native-diagrams.md#本地诊断日志)保留；模型、思考强度和版本没有可靠来源时标未知，不猜测。手工出图同样记录实际执行与审图状态。
 
@@ -64,7 +64,9 @@ First distinguish a repository-current-state diagram from a concept/proposal dia
 
 ## Official native diagrams outside IR v2
 
-Read [the renderer capability audit](../../docs/RENDERER_CAPABILITY_AUDIT.md) and [the native authoring contract](references/native-diagrams.md) when the user requests another diagram type supported by Mermaid, PlantUML, draw.io, or Archify. For an existing native `.mmd`, `.puml`, `.drawio`, or Archify `.json`, run `"$PYTHON" ../../scripts/render_native_diagram.py --engine <engine> --input <file> --output <dir> --export png` (repeat `--export` for desired formats). The command runs the actual official engine; Archify 3.2.0 accepts all ten official typed modes: architecture, workflow, sequence, dataflow, lifecycle, erd, tree, class, timeline, and waterfall. Follow the native authoring contract for material-item pointers and timing evidence.
+Read [the renderer capability audit](../../docs/RENDERER_CAPABILITY_AUDIT.md) and [the native authoring contract](references/native-diagrams.md) for any native diagram outside IR v2. To export a PNG and bind it to its editable source, run `"$PYTHON" ../../scripts/render_native_diagram.py --engine <engine> --input <file> --output <dir> --export png --render-receipt`. Repeat `--export` for other requested formats. Supported native types, material pointers and timing evidence are listed in the native authoring contract.
+
+绘制或修订原生 draw.io 流程图时加 `--flow-layout`，按[源码检查与成图复核的分界](references/native-diagrams.md#drawio-source-quality)处理回执。
 
 For a **new** diagram outside IR v2, choose the notation, verify source, author official native syntax, and attach a [version 2 evidence manifest](references/native-diagrams.md) when it makes repository claims. Local PlantUML includes are inventoried and packaged. Standard-library or remote includes report `claimCoverage: partial`; disclose that limitation or use a self-contained source before claiming complete coverage. Review inferred claims and the exported image. `claimSemantics: not_proven` remains even when anchors and item coverage pass.
 

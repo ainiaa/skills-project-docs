@@ -1,10 +1,15 @@
 """Public entry points must ship the example resources they link to."""
+import contextlib
 import hashlib
+import io
 import json
 import re
 import struct
+import tempfile
 import unittest
+import zlib
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -12,6 +17,62 @@ CHINESE_DOCS = "https://github.com/ainiaa/skills-project-docs/blob/main/README.z
 
 
 class PublicDocsTests(unittest.TestCase):
+    def test_diagram_guide_exports_with_a_receipt_and_links_both_routing_examples(self):
+        skill = ROOT / "skills/project-docs-diagram"
+        guide = (skill / "SKILL.md").read_text()
+        command = re.search(r'`([^`]+render_native_diagram\.py[^`]+--export png[^`]*)`', guide)
+        self.assertIsNotNone(command)
+        self.assertIn("--render-receipt", command.group(1))
+        native = (skill / "references/native-diagrams.md").read_text()
+        for heading in ("苹果入库全曲线示例", "对称分流示例"):
+            self.assertIn(f"](references/native-diagrams.md#{heading})", guide)
+            self.assertIn(f"### {heading}\n", native)
+        receipt = "examples/apple-inbound-curved.render.json"
+        self.assertIn(f"]({receipt})", native)
+        self.assertTrue((skill / "references" / receipt).is_file())
+
+    def test_curved_example_rejects_mismatched_source_or_preview(self):
+        if __package__:
+            from . import build_npx_bundles as builder
+            from .diagram_render_receipt import render_receipt
+        else:
+            import build_npx_bundles as builder
+            from diagram_render_receipt import render_receipt
+
+        relative = Path("skills/project-docs-diagram/references/examples")
+        with tempfile.TemporaryDirectory() as temporary:
+            workspace = Path(temporary)
+            directory = workspace / relative
+            directory.mkdir(parents=True)
+            source, preview, receipt = (directory / f"apple-inbound-curved.{suffix}"
+                                        for suffix in ("drawio", "png", "render.json"))
+            for path in (source, preview):
+                path.write_bytes((ROOT / relative / path.name).read_bytes())
+            receipt.write_text(render_receipt("drawio", source, [(preview, ["apple-inbound-curved"])]))
+            members = [path.relative_to(workspace) for path in (source, preview, receipt)]
+            text_chunk = b"tEXtReview\x00Another export"
+            preview_bytes = preview.read_bytes()
+            different_png = (preview_bytes[:-12] + struct.pack(">I", len(text_chunk) - 4) + text_chunk
+                             + struct.pack(">I", zlib.crc32(text_chunk)) + preview_bytes[-12:])
+            different_source = source.read_bytes().replace(b"TR-IN-01", b"TR-IN-02")
+            self.assertNotEqual(different_source, source.read_bytes())
+
+            with patch.object(builder, "ROOT", workspace), patch.object(builder, "NAMES", ()), \
+                    patch.object(builder, "sources", return_value=members), patch("sys.argv", ["bundles", "--check"]):
+                self.assertEqual(builder.main(), 0)
+                for path, changed, expected in ((source, different_source, "当前图源不匹配"),
+                                                (preview, different_png, "当前导出不匹配")):
+                    with self.subTest(file=path.name):
+                        original = path.read_bytes()
+                        try:
+                            path.write_bytes(changed)
+                            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
+                                builder.main()
+                            self.assertEqual(error.exception.code, 2)
+                            self.assertIn(expected, stderr.getvalue())
+                        finally:
+                            path.write_bytes(original)
+
     def test_case_insensitive_publication_job_runs_all_focused_regressions(self):
         workflow = (ROOT / ".github/workflows/product-acceptance.yml").read_text()
         job = workflow.partition("\n  case-insensitive-publication:\n")[2]

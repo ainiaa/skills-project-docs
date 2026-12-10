@@ -2,6 +2,8 @@
 
 Use this path for a diagram type outside [typed IR v2](diagram-view-ir.md). Choose the view from the question, follow that engine's current [Mermaid](https://mermaid.js.org/intro/syntax-reference.html), [PlantUML](https://plantuml.com/), [draw.io](https://www.drawio.com/docs/diagram-types/), or [Archify](https://github.com/tt-a1i/archify/blob/208acba8d412335185b2056fedf54b3405df43fb/archify/schemas/README.md) syntax/schema, and write its editable native file. The official engine's actual parser and exporter determine whether the requested type and output are supported by the installed version. draw.io is an open shape language; its gallery is guidance, not an exhaustive type enum.
 
+Mermaid 流程图可用 `config.flowchart.curve` 统一配置走线，例如 `basis` 用于平滑曲线，`step` 用于横竖折线。先确认目标平台支持所用配置，再检查实际导出的连接点、箭头朝向和边标签。需要固定端口或精确控制走线时，按选图约定选择图源。
+
 ## Archify 3.2.0 native types
 
 The new upstream `explainer` page mode has a separate Markdown authoring contract; it is not a diagram JSON type accepted by this native diagram channel.
@@ -71,18 +73,31 @@ Example `diagram.evidence.json`:
 
 `--source-repo` and `--evidence` are a pair. The validator checks the engine, manifest shape, declared type, material item coverage, source path containment, one based line, and exact source quote before writing output. `EXTRACTED` statements must occur literally on cited source lines; use `INFERRED` for translated names or architectural interpretations. Version 2 reports `claimCoverage: complete` only when every inventoried item is claimed and no PlantUML include remains untracked. Standard-library, remote, or out-of-directory includes report `partial` with `untrackedIncludes`; inspect their effective content or use self-contained syntax before claiming complete coverage. Version 1 reports `not_checked`. This inventory cannot prove an inferred arrow or all facts sharing one native line. Invalid diagram-type and evidence-manifest scalar fields fail validation before output is written. A failed Archify render or viewer export reports the failed stage and preserves the previous published directory. The official engine checks syntax/rendering; the agent checks semantics and the exported image. For a diagram unrelated to source code, omit both source flags and say that code evidence was not checked.
 
-For a source-backed Mermaid flowchart, give each relationship its own statement. Chained links and grouped endpoints can represent several edges with one source reference. A version 2 receipt lists detected compound references under `compoundStatements` and reports `claimCoverage: partial` while they remain grouped. Split the statements and cite each edge to resolve the partial coverage.
+For a source-backed Mermaid flowchart, give each business relationship its own statement and cite subgraph headings. The closing `end`, `class` style assignments and invisible layout links (`~~~`) between declared nodes are treated as syntax. Cite any new node introduced on an invisible link. Chained links and grouped endpoints are listed under `compoundStatements` with `claimCoverage: partial`. Split the statements and cite each edge to resolve the partial coverage.
+
+For a source-backed Mermaid sequence diagram, cite the participants, conditions, and messages. A closing `end` and a background highlight (`rect`) are structural syntax. Flowchart or sequence statements whose role cannot be determined are listed by reference under `uncheckedStatements` with `claimCoverage: partial`. Use an explicit supported statement when the document requires complete code evidence.
 
 ## Composition and visual review
 
-先按[绘图规范](../../../docs/DIAGRAM_STANDARD.md#绘图要求)核对内容、规划整图，再用下表的引擎能力落实布局。流程图默认使用横竖直线和直角折线；自动布局产生斜线、穿框或标签重叠时调整布局或使用兼容方案，不能为了消除重叠静默改为斜线。若用户指定引擎且该引擎无法实现，按草稿说明限制并取得改用其他引擎的同意。
+先按[绘图规范](../../../docs/DIAGRAM_STANDARD.md#绘图要求)规划整图，再用下表的引擎能力落实布局。自动布局有问题时，先调整布局及端口。若用户指定引擎且该引擎无法实现，按草稿说明限制并取得改用其他引擎的同意。
 
 | Engine | Layout controls to use when authoring |
 | --- | --- |
-| draw.io | Align branch stages explicitly. Use fixed ports and explicit waypoints for crowded splits and merges. Keep shared terminal stubs short and check the actual placement of offset edge labels. |
+| draw.io | Align branch stages explicitly and use fixed ports for crowded splits and merges. For a curved link entering the top or bottom edge of a rectangle, align the last control point vertically with the target port. Align it horizontally for a side port. Check the arrowhead and offset labels in the export. |
 | Mermaid | Set the direction for the expected display width. Check the rendering host before using version-specific layout settings. Adjust node and rank spacing or wrap labels wherever the active layout supports it. For an interleaved merge, use a linked detail view or repeat a terminal reference with the same explicit identity on each branch when its subsequent behavior is unchanged. Preserve one logical outcome and every relation in the evidence. |
 | PlantUML | In sequence diagrams, order participants along the call path and use `alt`, `opt` or `par` as the interaction requires. Give long message labels horizontal space. In activity diagrams, keep conditions on the relevant branches and use selective directional links for crowded merges. |
 | Archify | Use workflow lanes and columns to establish order, and declare `mainPath` when supported by the evidence. Align shared outcomes with the branch exits, then use `fromSide`, `toSide` or an available route preset for remaining conflicts. Inspect official `compositionIssues` even when the standard profile succeeds. Use the existing showcase profile when its stricter composition checks suit the requested workflow. |
+
+### 苹果入库全曲线示例
+
+苹果入库图统一用曲线。入口按单号类型分三路，实收判断按核对结果分两路。[可编辑 draw.io 图源](examples/apple-inbound-curved.drawio) · [图源与 PNG 的同版回执](examples/apple-inbound-curved.render.json)
+
+![苹果入库核对流程全曲线版](examples/apple-inbound-curved.png)
+
+- **曲线末端接箭头。** draw.io 连线设 `curved=1`，用连接器自身的末端箭头。先固定目标端口，再把最后一个控制点放在端口外侧。进顶边或底边时与端口同 X，进左右边时同 Y，使箭头沿末端切线入框。例如「收货单」线的最后一个控制点在 `(230, 160)`，目标顶边端口在 `(230, 296)`。调整到末端弯曲平缓且线身可见，再看尖端是否贴住节点边界、底部是否接住曲线。
+- **分支标签随连线。** 把条件作为边自身的可编辑标签，例如「收货单 TR-IN-01」「实收 7 箱，拒收 0」。先排好曲线，再在图源里调标签位置和偏移，让它贴在成图中平缓、留白足够的一段。文字保持水平，用画布底色衬字，两侧留出线身并避开箭头与汇合处。传递数据的交接线可以用动作说明，如「用复制的 PV 号」。
+
+该图的同版 PNG 已逐条核对 12 个曲线箭头、5 个分支条件和 2 个 PV 交接标签。复用后按目标展示尺寸再走一遍[出图检查清单](diagram-checklist.md)。
 
 ### 对称分流示例
 
@@ -126,9 +141,9 @@ flowchart TB
 
 ### 出图检查
 
-用[出图检查清单](diagram-checklist.md)逐张核对工作目录里的最新导出。更新已有图时，将工作目录与当前交付目录分开。渲染成功后仍须审图，通过后再交付同一批次的图源、导出文件和回执。
+按[出图检查清单](diagram-checklist.md)看目标尺寸的最新导出。先检查整图，再合并同一原因的问题，修正后重新导出。最多两轮修正，同类问题再次出现时优先调整整图或使用已验证的布局。修订旧图时先在独立目录出图，通过后再更新原交付。
 
-几何、引擎和实际审图结果分别记录。所有引擎都须查看最新导出，逐个判断节点核对出线顶点、分支条件和去向，以及实际展示尺寸下的可读性；Mermaid 等自动布局不由 draw.io 几何检查覆盖。布局无法调整或无法查看成图时按草稿交付并说明缺口。脚本输出 `visualReview: required` 表示待审；保留实际输出中的 `drawioQuality` 和警告，渲染回执只绑定图源与导出，不是审图结论。审图后记录 `visualReview: passed`、`failed` 或 `skipped`，未通过或无法查看时注明原因。交付时以审过的最新导出为准。出现第二次同类问题时，优先调整整图或复用已验证的布局，再按既定修正上限复验。
+分别记录引擎、几何和成图审查结果。`visualReview: required` 表示待审，保留实际的 `drawioQuality` 和警告。用渲染回执绑定同版图源和成图，另记成图审查 `passed`、`failed` 或 `skipped`。有缺陷或无法看图时按草稿交付并注明原因。
 
 ## 本地诊断日志
 
@@ -168,12 +183,24 @@ Choose a new output directory when the platform or filesystem lacks atomic direc
 
 ## draw.io source quality
 
-Use `--flow-layout` for an authored draw.io workflow, including a business diagram without source evidence, to reject overlapping same-parent rectangular nodes. BPMN IR and native `bpmn-process`, `workflow` and `flowchart` evidence profiles use this setting automatically. Freeform diagrams report these overlaps for review. In flow layout, `layoutWarnings` reports tight rectangular-node gaps, confirmed crossings, coincident segments, ambiguous contacts and fixed ports away from the vertices of a two- or three-way decision diamond. `decision_split` flags explicit routes from the same decision vertex to targets on opposite sides; this is a review warning, not a prohibition on intentional shared paths. For supported fixed node-to-node routes, `edge_short` flags a straight connector shorter than 24 source units as a screening heuristic, not a display-size guarantee; `edge_extra_bends` flags a candidate with fewer bends and the same endpoint directions when that candidate avoids measured node and label boxes. Check other routes and the actual image before using a candidate. No warning does not establish visual quality. On a supported explicit route, a label with an opaque background and no perpendicular offset can be checked for room between the text, bends and arrowheads. Offset, automatic and unsupported label placement still needs image review. An ordinary shared endpoint or an initial/final leg from the same declared port can be intentional. Use `data-flow-route="straight-vertical"` or `data-flow-route="straight-horizontal"` on an authored `mxCell` edge to check an explicitly planned straight link for bends, port alignment and terminal-center alignment. Warnings set the report to `partial` and identify the page and cells for review. Containers are excluded from node-pair checks. Node and edge labels hidden by `noLabel=1` or `textOpacity=0` are excluded from text measurement while the shapes and edges remain inspectable.
+原生 draw.io 流程图加 `--flow-layout`，包括只有业务资料的图。BPMN IR 及带 `bpmn-process`、`workflow` 或 `flowchart` 证据类型的原生图自动启用。`drawioQuality` 记录图源检查结果，并在正式导出时用逐页 SVG 更新空图判断。`problems` 非空时停止交付并保留已有产物；有告警或待查项时状态为 `partial`。每张导出仍要按目标尺寸查看。
 
-Both generated and native draw.io inputs run `drawio_quality.py` before engine/export work. `drawioQuality` reports `status: pass|partial|fail`, problems with page/cell IDs, unchecked cases, `textMeasurement: estimated`, and `visualReview: required`. Failures leave existing exports untouched. Bundle view reports preserve this result.
+| 回执字段 | 源码能判定的范围 | 怎么处理 |
+| --- | --- | --- |
+| `problems` | 图源结构无效、流程页没有可见节点或连线、流程内同层普通节点重叠、确定直段穿过其他节点或标签、受支持的文字或标签框明显放不下。容器不参与同层普通节点检查。 | 修正图源再导出。矩形、文字和直段检测针对工具能测量的源几何。 |
+| `layoutWarnings` | 混用曲线与折线、分流缺可见标签、箭头接点异常、连线穿过自身连接的节点、连线交叉候选或偏离已声明的直线路径。曲线包括 `curved=1` 和 `bezier=1`，圆角折线仍属折线。 | 按页和连线 ID 看图，区分需要修正的情况与有意共线、正式并行、特殊端口和注释。 |
+| `unchecked` | 圆角附近的疑似碰撞、曲线与自动布线、隐式或变换后的端口、方向不明确的连线，以及可见性或位置不明确的文字与图元。 | 核对实际路径、箭头尖端与线身的衔接、是否穿框和标签可见性。曲线沿末端切线接箭头。 |
+
+外框、线身、两端箭头和文字分别判断可见性。透明节点可作为连线端点，透明线身可用于定位仍然可见的标签，填充箭头也可独立可见。穿框、路径交叉和分流检查按可见线身计算。流程页的渲染结果按页记录为 `present`、`empty` 或 `unchecked`。确认空白时退回；复杂样式和不确定的可见内容按成图复核。普通空白编辑模板可用默认模式出图。
+
+`edge_arrow_connection` 对两端使用相同规则，提示从节点发出但未绑定所指节点的箭头、偏离已知普通矩形边界的固定端口，以及确定直段从直角矩形框内反向贴边。`edge_terminal_crossing` 提示端口在边界上但确定直段穿过自身连接节点的内部，沿边界经过是允许的。`branch_label` 提示多目标分流边的标签为空或明确不可见。纯空白、零宽格式字符和 `color:transparent` 的文字按空标签处理。透明文字的子级可显式设置可见颜色。父级 `display:none`、`opacity:0` 等会压住子级文字。以上均为复核提示。
+
+分流和汇合检查依据唯一可确定的方向箭头。起点端有唯一的方向箭头时，从 XML 的 `target` 读向 `source`。两端均有方向箭头或方向无法确定时按成图复核。路径和端点位置仍按源文件的坐标顺序检查。
+
+对明确设计成直线的边，可在 `mxCell` 设置 `data-flow-route="straight-vertical"` 或 `data-flow-route="straight-horizontal"`，检查折点和对齐。线长、折点精简、判断框共用出口、线内标签间距及曲线末端接箭头统一按[出图检查清单](diagram-checklist.md)在目标尺寸复核。
 
 The page reader rejects missing cell references in parents and declared line terminals, and rejects parent cycles. Freehand lines may still use explicit geometry points as their terminals.
 
-Author uncompressed XML for inspectable geometry. Explicit polyline routes (`noEdgeStyle=1`, declared terminal ports or source/target points) are checked for passing through unrelated nodes and labels. Labels are checked for mutual overlap; plain text and basic HTML font sizes/line breaks are measured for likely clipping, including Chinese text. Prefer widening, heightening or splitting over hiding text. Automatic routes, implicit ports, curves, relative/transformed labels and rich HTML need export/image review. Both compressed and uncompressed pages are inspected using the same page inventory. The CLI fails before delivery if a page cannot be read. Background groups use `container=1`; swimlane headers and sequence lifelines (`data-diagram-role="lifeline"`) require notation/image review instead of being treated as business obstacles. The source estimates cannot establish actual glyph metrics, CSS layout, shape perimeters or final draw.io routing; always inspect requested images.
+Author uncompressed XML for inspectable geometry. Both compressed and uncompressed pages use the same page inventory. The CLI fails before delivery if a page cannot be read. Background groups use `container=1`; swimlane headers and sequence lifelines (`data-diagram-role="lifeline"`) need notation review. `noLabel=1` and `textOpacity=0` hide labels from source text measurement while leaving shapes inspectable. Prefer widening, heightening or splitting over hiding text.
 
 Default-visible fixed rectangles and supported labels participate in shape and text collision assertions. Flow mode can also trace straight segments attached to fixed, untransformed diamond ports while leaving the diamond outline and text for image review. Hidden layers and collapsed descendants remain in the editable source. A visible connector attached to a hidden terminal requires image review. Evidence coverage requires the default-visible material cells, and any explicitly cited hidden cell still has its evidence checked. Rotations (including ancestors), unsupported shapes, named styles, zero-area shapes, projected/offset terminals and ambiguous parent roles report `partial`; unsupported label layout is excluded from text-fit/collision assertions. Native `object`/`UserObject` IDs and labels are read; duplicate IDs fail, and substituted labels require review. HTML source whitespace is collapsed, while explicit blank lines count toward height. Unsupported CSS, relative/offset/external labels and visible overflow require image review. Geometry beyond the `pageWidth/pageHeight` guides requires export-bound review. See [draw.io page view](https://www.drawio.com/docs/manual/editor/panels/editor-page-view/).

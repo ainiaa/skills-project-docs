@@ -2,6 +2,7 @@
 """Build and check self-contained copies for the skills CLI."""
 
 import argparse
+import hashlib
 import posixpath
 import re
 import shutil
@@ -23,6 +24,7 @@ REPOSITORY_SCRIPTS = {
 }
 PRODUCT_JOURNEY = Path("skills/project-docs-product/assets/examples/access-request")
 PRODUCT_JOURNEY_FILES = {"input.md", "journey.test.mjs", "prd.md", "prototype.html", "review.md"}
+CURVED_EXAMPLE = Path("skills/project-docs-diagram/references/examples")
 REPOSITORY_GUIDES = {
     Path("skills/project-docs-lifecycle/references/validation.md"),
     Path("skills/project-docs-product/references/evaluation.md"),
@@ -138,6 +140,28 @@ def validate_source(path):
             raise ValueError(f"symlink in source path: {current}")
 
 
+def capture_curved_example(paths):
+    if __package__:
+        from .diagram_render_receipt import validate_render_binding
+    else:
+        from diagram_render_receipt import validate_render_binding
+
+    source, preview, receipt = (CURVED_EXAMPLE / f"apple-inbound-curved.{suffix}"
+                                for suffix in ("drawio", "png", "render.json"))
+    files = {}
+    for path in (source, preview, receipt):
+        if path not in paths:
+            raise ValueError(f"示例文件须纳入快照：{path}")
+        files[path] = (ROOT / path).read_bytes()
+
+    validate_render_binding(files[receipt], {
+        "renderReceipt": {"path": receipt.as_posix()},
+        "source": {"path": source.as_posix(), "sha256": hashlib.sha256(files[source]).hexdigest()},
+        "exports": [{"path": preview.as_posix(), "sha256": hashlib.sha256(files[preview]).hexdigest()}],
+    }, drawio_source=files[source])
+    return files
+
+
 def snapshot_link(path, match, repository, selected):
     link, separator, anchor = match.group(1).partition("#")
     published = link.startswith(REPO_DOCS)
@@ -160,8 +184,8 @@ def snapshot_link(path, match, repository, selected):
     return match.group()
 
 
-def snapshot_bytes(path, repository, selected):
-    data = (ROOT / path).read_bytes()
+def snapshot_bytes(path, repository, selected, captured=None):
+    data = captured[path] if captured is not None and path in captured else (ROOT / path).read_bytes()
     if path.suffix == ".md":
         text = data.decode("utf-8")
         if snapshot_path(path) != path:
@@ -185,6 +209,10 @@ def main():
     paths = sources()
     for path in paths:
         validate_source(path)
+    try:
+        captured = capture_curved_example(paths)
+    except (OSError, ValueError) as error:
+        parser.error(f"苹果入库曲线示例：{error}")
     repository = repository_sources() if any(path.suffix == ".md" for path in paths) else set()
     failed = False
     for name in NAMES:
@@ -198,7 +226,7 @@ def main():
             links = (["."] if bundle.is_symlink() else []) + [str(p.relative_to(bundle)) for p in entries if p.is_symlink()]
             actual = {p.relative_to(bundle) for p in entries if p.is_file()}
             stale = sorted(str(path) for path in expected.keys() & actual
-                           if snapshot_bytes(expected[path], repository, selected) != (bundle / path).read_bytes()
+                           if snapshot_bytes(expected[path], repository, selected, captured) != (bundle / path).read_bytes()
                            or (ROOT / expected[path]).stat().st_mode & 0o111 != (bundle / path).stat().st_mode & 0o111)
             if actual != expected.keys() or stale or links:
                 print(f"{name}: missing={len(expected.keys() - actual)} extra={len(actual - expected.keys())} stale={stale} symlinks={links}")
@@ -211,7 +239,7 @@ def main():
                 for target_path, path in sorted(expected.items()):
                     target = staged / target_path
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(snapshot_bytes(path, repository, selected))
+                    target.write_bytes(snapshot_bytes(path, repository, selected, captured))
                     shutil.copystat(ROOT / path, target)
                 if bundle.exists():
                     bundle.rename(backup)

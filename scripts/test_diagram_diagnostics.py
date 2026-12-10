@@ -27,7 +27,10 @@ class DiagramDiagnosticsTest(unittest.TestCase):
 
     def test_success_writes_separate_records_without_private_content(self):
         report = {'valid': True, 'engine': 'drawio', 'visualReview': 'required',
-                  'drawioQuality': {'status': 'partial', 'layoutWarnings': ['edge_short: confidential: customer']},
+                  'drawioQuality': {'status': 'partial', 'layoutWarnings': [
+                      'page 1: edge_arrow_connection: confidential: edge_mixed_routing: customer',
+                      'page 1: branch_label: private branch',
+                      'edge_short: historical warning', 'unregistered_code: private detail']},
                   'artifacts': ['/sensitive/private.png']}
         stdout = io.StringIO()
         with patch.dict(os.environ, {'PROJECT_DOCS_MODEL': 'model-test', 'PROJECT_DOCS_REASONING_EFFORT': 'high'}, clear=True), contextlib.redirect_stdout(stdout):
@@ -39,8 +42,9 @@ class DiagramDiagnosticsTest(unittest.TestCase):
         self.assertEqual(logs[0]['reasoning_effort'], 'high (declared)')
         self.assertEqual(logs[0]['engine'], 'drawio')
         self.assertEqual(logs[0]['visual_review'], 'required')
-        self.assertEqual(logs[0]['warning_codes'], 'edge_short')
+        self.assertEqual(logs[0]['warning_codes'], 'branch_label, edge_arrow_connection, edge_short')
         self.assertNotIn('confidential', json.dumps(logs))
+        self.assertNotIn('unregistered_code', json.dumps(logs))
         self.assertNotIn('/sensitive', json.dumps(logs))
         self.assertEqual(len(stdout.getvalue().splitlines()), 2)
 

@@ -67,7 +67,7 @@ def _write(path, content):
     temporary.replace(path)
 
 
-def _check_diagram(kind, executable, source, svg_target=None, *, drawio_args=()):
+def _check_diagram(kind, executable, source, svg_target=None, *, drawio_args=(), inspect_svg=None):
     """Validate with the official engine; keep its SVG only when requested."""
     if svg_target:
         svg_target.unlink(missing_ok=True)
@@ -97,6 +97,8 @@ def _check_diagram(kind, executable, source, svg_target=None, *, drawio_args=())
                     return process.stderr.strip() or process.stdout.strip() or f"exit code {process.returncode}"
             if not svg_export_valid(temporary, require_namespace=True):
                 return "renderer did not produce an SVG document with drawable content"
+            if inspect_svg is not None:
+                inspect_svg(temporary)
             if svg_target:
                 temporary.replace(svg_target)
         except (OSError, ET.ParseError, subprocess.TimeoutExpired) as error:

@@ -98,6 +98,7 @@ jobs:
         env:
           MERMAID_OFFICIAL_CLI: /tmp/mmdc-ci
           PLANTUML_OFFICIAL_CLI: ${{ github.workspace }}/.renderers/managed/bin/plantuml
+          DRAWIO_HEADLESS_REGRESSION_CLI: ${{ github.workspace }}/.renderers/managed/bin/drawio
           PROJECT_DOCS_DRAWIO_REVIEW_DIR: ${{ runner.temp }}/drawio-review
         run: python3 -m unittest discover -s scripts -p 'test_*.py'
       - uses: actions/upload-artifact@v4

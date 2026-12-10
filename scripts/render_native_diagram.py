@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack
 import ctypes
+from dataclasses import dataclass
 import errno
 import hashlib
 import json
@@ -23,6 +24,7 @@ from drawio_quality import check_drawio_quality, drawio_material, read_drawio_pa
 from generate_architecture import (EXPORT_FORMATS, READ_CHECKED_EXPORTS, _check_diagram, _check_export,
                                    _relocate_archify_receipt, _render_export)
 from engine_paths import find_engine, prepare_runtime
+from export_file_checks import drawio_svg_content
 from python_runtime import require_python
 
 
@@ -41,6 +43,16 @@ MERMAID_HEADER = re.compile(
     r"C4(?:Context|Container|Component|Dynamic|Deployment)"
 )
 MERMAID_DECORATION = re.compile(r"^(?:classDef\s+\S+\s+|style\s+\S+\s+|linkStyle\s+\S+\s+)|^direction\s+(?:TB|TD|BT|RL|LR)$")
+MERMAID_FLOW_NODE_ID = r"[./:-]*\w[\w./:-]*"
+MERMAID_FLOW_CLASS = re.compile(
+    rf"class\s+{MERMAID_FLOW_NODE_ID}(?:\s*,\s*{MERMAID_FLOW_NODE_ID})*\s+[\w-]+(?:\s*,\s*[\w-]+)*")
+MERMAID_NODE = re.compile(MERMAID_FLOW_NODE_ID)
+MERMAID_LAYOUT_LINK = re.compile(rf"({MERMAID_FLOW_NODE_ID})\s*~{{3,}}\s*({MERMAID_FLOW_NODE_ID})")
+MERMAID_FLOW_LINK = re.compile(r"--+(?:>|[ox])|-{3,}|-\.+-+(?:>|[ox])?|\.+-+(?:>|[ox])|==+>|={3,}|~{3,}")
+MERMAID_CONDITION_START = re.compile(r"(?<![-=])(?:--|-\.|==)\s+")
+MERMAID_SEQUENCE_FACT = re.compile(
+    r"^(?:participant|actor|alt|else|opt|loop|par|and|critical|option|break|activate|deactivate|note|create|destroy)\b",
+    re.IGNORECASE)
 ARCHIFY_MATERIAL = {
     "architecture": ("components", "boundaries", "connections"),
     "workflow": ("lanes", "phases", "groups", "nodes", "edges", "mainPath"),
@@ -233,9 +245,18 @@ def _mermaid_statements(line):
     yield line[start:].strip()
 
 
-def _mermaid_material(text, compound_refs=None):
-    refs = {}
+@dataclass(frozen=True)
+class MermaidInventory:
+    statements: dict
+    unchecked: list
+    compound: list
+
+
+def _mermaid_inventory(text):
+    rows = {}
+    declared_nodes = set()
     frontmatter = saw_header = flowchart = False
+    diagram_kind = ""
     for number, line in enumerate(text.splitlines(), 1):
         line = line.strip()
         if line == "---" and not saw_header:
@@ -243,7 +264,6 @@ def _mermaid_material(text, compound_refs=None):
             continue
         if frontmatter or not line or line.startswith(("%%", "'", "//")):
             continue
-        material = []
         for statement in _mermaid_statements(line):
             if not statement or statement in {"{", "}"}:
                 continue
@@ -252,27 +272,55 @@ def _mermaid_material(text, compound_refs=None):
             if not saw_header:
                 saw_header = True
                 if MERMAID_HEADER.fullmatch(statement):
-                    flowchart = statement.startswith(("flowchart", "graph"))
+                    diagram_kind = statement.split()[0]
+                    flowchart = diagram_kind in {"flowchart", "flowchart-elk", "graph"}
                     continue
                 if statement.startswith("pie title "):
                     continue
+            if statement == "end" and (flowchart or diagram_kind == "sequenceDiagram"):
+                continue
+            if flowchart and MERMAID_FLOW_CLASS.fullmatch(statement):
+                continue
             if MERMAID_DECORATION.match(statement) or not flowchart and statement.startswith("title "):
                 continue
-            material.append(statement)
-        if len(material) == 1:
-            statements = [(f"line:{number}", material[0])]
-        else:
-            statements = [(f"line:{number}:statement:{index}", statement)
-                          for index, statement in enumerate(material, 1)]
-        refs.update(statements)
-        if flowchart and compound_refs is not None:
-            for ref, statement in statements:
-                # Count connector terminators outside node and edge labels.
+            if diagram_kind == "sequenceDiagram" and re.match(r"^(?:rect\s+|autonumber(?:\s|$))", statement):
+                continue
+            unchecked, compound, layout_nodes = False, False, None
+            if flowchart:
                 syntax = "".join(char for _, char in _mermaid_top_level(statement))
-                arrows = re.findall(r"--+(?:>|[ox])|-{3,}|-\.+-+(?:>|[ox])?|==+>|={3,}|~{3,}", syntax)
-                if len(arrows) > 1 or (arrows and "&" in syntax):
-                    compound_refs.append(ref)
-    return refs
+                segments = MERMAID_FLOW_LINK.split(syntax)
+                linked = len(segments) > 1
+                if linked:
+                    # The text in `A -- condition --> B` precedes the terminal arrow token.
+                    segments[:-1] = [MERMAID_CONDITION_START.split(part, maxsplit=1)[0] for part in segments[:-1]]
+                compound = len(segments) > 2 or (linked and any("&" in segment for segment in segments))
+                if layout := MERMAID_LAYOUT_LINK.fullmatch(statement):
+                    layout_nodes = layout.groups()
+                elif linked or MERMAID_NODE.fullmatch(syntax.strip().split(":::", 1)[0]) or statement.startswith("subgraph "):
+                    # Shape labels have been removed from syntax. Only complete endpoint IDs declare nodes here.
+                    for segment in segments:
+                        for token in segment.split("&"):
+                            node = token.strip().split(":::", 1)[0]
+                            if MERMAID_NODE.fullmatch(node):
+                                declared_nodes.add(node)
+                else:
+                    unchecked = True
+            elif diagram_kind == "sequenceDiagram":
+                message, colon, _ = statement.partition(":")
+                unchecked = not (MERMAID_SEQUENCE_FACT.match(statement) or colon and re.search(r"[-<]+[>x)]", message))
+            rows.setdefault(number, []).append((statement, unchecked, compound, layout_nodes))
+
+    inventory = MermaidInventory({}, [], [])
+    for number, entries in rows.items():
+        material = [entry for entry in entries if entry[3] is None or not set(entry[3]) <= declared_nodes]
+        for index, (statement, unchecked, compound, _) in enumerate(material, 1):
+            ref = f"line:{number}" if len(material) == 1 else f"line:{number}:statement:{index}"
+            inventory.statements[ref] = statement
+            if unchecked:
+                inventory.unchecked.append(ref)
+            if compound:
+                inventory.compound.append(ref)
+    return inventory
 
 
 def _material_refs(source, engine, diagram_type, *, drawio_items=None, diagram_text=None, plantuml_refs=None):
@@ -281,7 +329,7 @@ def _material_refs(source, engine, diagram_type, *, drawio_items=None, diagram_t
         return _plantuml_refs(source)[0] if plantuml_refs is None else plantuml_refs
     if engine == "mermaid":
         text = source.read_text(encoding="utf-8") if diagram_text is None else diagram_text
-        return _mermaid_material(text)
+        return _mermaid_inventory(text).statements
     if engine == "drawio":
         items = drawio_material(read_drawio_pages(source.read_bytes())) if drawio_items is None else drawio_items
         return {ref: material for ref, (_, material) in items.items()}
@@ -309,7 +357,8 @@ def _material_refs(source, engine, diagram_type, *, drawio_items=None, diagram_t
 
 
 def _validate_source_manifest(path, root, source, engine, actual_type, *, drawio_xml=None, drawio_pages=None,
-                              source_bytes=None, manifest_bytes=None, plantuml_refs=None, read_source=None):
+                              source_bytes=None, manifest_bytes=None, plantuml_refs=None, mermaid_inventory=None,
+                              read_source=None):
     try:
         manifest = json.loads(path.read_bytes() if manifest_bytes is None else manifest_bytes)
         frozen = drawio_xml if source_bytes is None else source_bytes
@@ -345,8 +394,13 @@ def _validate_source_manifest(path, root, source, engine, actual_type, *, drawio
                 if len(pages) > 1:
                     for canonical, (ident, _) in items.items():
                         aliases.setdefault(f"cell:{ident}", []).append(canonical)
-            material = _material_refs(source, engine, actual_type, drawio_items=items,
-                                      diagram_text=diagram_text, plantuml_refs=plantuml_refs)
+            if engine == "mermaid":
+                inventory = mermaid_inventory or _mermaid_inventory(diagram_text)
+                material = inventory.statements
+                visible_refs = material.keys() - set(inventory.unchecked)
+            else:
+                material = _material_refs(source, engine, actual_type, drawio_items=items,
+                                          diagram_text=diagram_text, plantuml_refs=plantuml_refs)
         except (OSError, UnicodeError, ValueError, ET.ParseError) as error:
             problems.append(f"native source cannot be inventoried: {error}")
     covered = set()
@@ -626,7 +680,7 @@ def main(argv=None):
             return _result(False, engine, drawioQuality=quality, officialCheck="not_run",
                            exportCheck="not_run", problems=quality["problems"])
 
-    manifest = None
+    manifest = mermaid_inventory = None
     if args.source_repo:
         source_root = args.source_repo.resolve()
         aliases[args.source_repo.absolute()] = source_root
@@ -636,29 +690,34 @@ def main(argv=None):
         aliases[args.evidence.absolute()] = manifest_path
         try:
             manifest_bytes = capture(manifest_path)
+            if engine == "mermaid":
+                mermaid_inventory = _mermaid_inventory(source_bytes.decode("utf-8"))
         except OSError as error:
             parser.error(f"evidence manifest is unreadable: {error}")
         manifest, problems = _validate_source_manifest(manifest_path, source_root,
                                                        source, engine, diagram_type,
                                                        drawio_pages=drawio_pages, source_bytes=source_bytes,
                                                        manifest_bytes=manifest_bytes, plantuml_refs=plantuml_refs,
+                                                       mermaid_inventory=mermaid_inventory,
                                                        read_source=read_anchor)
         if problems:
             parser.error("; ".join(problems))
 
     untracked_includes = (untracked if manifest and manifest["version"] == 2
                           and engine == "plantuml" else [])
-    compound_statements = []
-    if manifest and manifest["version"] == 2 and engine == "mermaid":
-        _mermaid_material(source_bytes.decode("utf-8"), compound_statements)
+    mermaid_v2 = mermaid_inventory if manifest and manifest["version"] == 2 else None
+    compound_statements = mermaid_v2.compound if mermaid_v2 else []
+    unchecked_statements = mermaid_v2.unchecked if mermaid_v2 else []
     metadata = {"sourceEvidence": "anchors_validated" if manifest else "not_checked",
-                "claimCoverage": ("partial" if untracked_includes or compound_statements else "complete"
+                "claimCoverage": ("partial" if untracked_includes or compound_statements or unchecked_statements else "complete"
                                   if manifest and manifest["version"] == 2 else "not_checked"),
                 "claimSemantics": "not_proven" if manifest else "not_checked"}
     if untracked_includes:
         metadata["untrackedIncludes"] = untracked_includes
     if compound_statements:
         metadata["compoundStatements"] = compound_statements
+    if unchecked_statements:
+        metadata["uncheckedStatements"] = unchecked_statements
     if manifest:
         metadata.update({"claimCount": len(manifest["claims"]),
                          "declaredDiagramType": manifest["diagramType"]})
@@ -736,6 +795,30 @@ def main(argv=None):
         checks = export_read_checks.setdefault(target.name, {}) if fmt in {"jpg", "pdf"} else None
         return _render_export(engine, executable, native, target, fmt, drawio_args=options, checks=checks,
                               expected_pages=expected_pages)
+
+    def check_drawio_export(page, svg, page_args=()):
+        content = None
+
+        def inspect(path):
+            nonlocal content
+            content = drawio_svg_content(path)
+
+        error = _check_diagram(engine, executable, native, svg, drawio_args=page_args,
+                               inspect_svg=inspect if flow_layout else None)
+        if error:
+            reason = f"page {page.name}: {error}" if page_args else error
+            return report(False, officialCheck="fail", exportCheck="not_run", problems=[reason])
+        if content is None:
+            return None
+        quality.setdefault("renderedContent", {})[page.id] = content
+        if content == "empty":
+            quality["status"] = "fail"
+            quality["problems"].append(f"page {page.name}: rendered SVG has no visible diagram content")
+            return report(False, officialCheck="pass", exportCheck="fail", problems=quality["problems"])
+        if content == "unchecked":
+            quality["status"] = "partial"
+            quality["unchecked"].append(f"page {page.name}: confirm visible content in exported image")
+        return None
 
     def publish(artifacts):
         relative_artifacts = {path.relative_to(output) for path in artifacts}
@@ -924,10 +1007,8 @@ def main(argv=None):
             for index, page in enumerate(drawio_pages, 1):
                 page_args = ("--page-index", str(index))
                 svg = output / f"diagram.drawio.page-{index}.svg" if "svg" in formats else None
-                error = _check_diagram(engine, executable, native, svg, drawio_args=page_args)
-                if error:
-                    return report(False, officialCheck="fail", exportCheck="not_run",
-                                  problems=[f"page {page.name}: {error}"])
+                if (failure := check_drawio_export(page, svg, page_args)) is not None:
+                    return failure
                 if svg is not None:
                     artifacts.append(svg)
             for fmt in formats:
@@ -949,9 +1030,11 @@ def main(argv=None):
                           pageContentCheck="not_checked" if formats else "not_requested",
                           exportCheck="pass" if formats else "not_requested")
 
-        error = _check_diagram(engine, executable, native,
-                               output / f"diagram.{engine}.svg" if "svg" in formats else None)
-        if error:
+        svg = output / f"diagram.{engine}.svg" if "svg" in formats else None
+        if drawio_pages:
+            if (failure := check_drawio_export(drawio_pages[0], svg)) is not None:
+                return failure
+        elif error := _check_diagram(engine, executable, native, svg):
             return report(False, evidence_artifacts, officialCheck="fail", exportCheck="not_run", problems=[error])
         artifacts = [native, *include_artifacts, *evidence_artifacts]
         if "svg" in formats:

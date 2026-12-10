@@ -639,6 +639,8 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertEqual(len({center(ident, "x", "width") for ident in ("read", "ready", "select")}), 1)
         for left, right in (("quick", "detailed"), ("unique", "compare")):
             self.assertEqual(center(left, "y", "height"), center(right, "y", "height"))
+        self.assertEqual({cells[ident].get("value") for ident in ("select-quick", "select-detailed")},
+                         {"Quick mode", "Detailed mode"})
         self.assertEqual(
             {(cell.get("source"), cell.get("target"), cell.get("value"))
              for cell in cells.values() if cell.get("edge") == "1" and cell.get("target") in {"hold", "approved", "partial"}},
@@ -687,7 +689,8 @@ class NativeDiagramTest(unittest.TestCase):
                 self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
                 receipt = json.loads(rendered.stdout)
                 [svg] = [Path(file).read_text() for file in receipt["artifacts"] if file.endswith(".svg")]
-                for label in ("No unique match", "Unique match", "No match or over", "Full match", "Under target"):
+                for label in ("Quick mode", "Detailed mode", "No unique match", "Unique match", "No match or over",
+                              "Full match", "Under target"):
                     self.assertIn(label, svg, label)
                 if engine == "drawio":
                     self.assertEqual(receipt["drawioQuality"]["layoutWarnings"], [])
@@ -725,6 +728,476 @@ class NativeDiagramTest(unittest.TestCase):
                 self.assertIn(marker, vectors[page - 1])
                 self.assertIn(marker, body)
             self.assertNotIn(markers[2 - page][0], body)
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_official_drawio_quality_matches_rendered_boundaries(self):
+        from drawio_quality import check_drawio_quality, read_drawio_pages
+
+        source = SCRIPT.parent / "fixtures/drawio-quality-boundaries.drawio"
+        xml = source.read_bytes()
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        number = r"-?\d+(?:\.\d+)?"
+
+        def rendered_points(path):
+            # The fixture uses move, straight line, and quadratic corner commands.
+            for command, arguments in re.findall(r"([MLQ])([^A-Za-z]+)", path):
+                values = [float(value) for value in re.findall(number, arguments)]
+                end = values[-2:]
+                if command != "M":
+                    control = values[:2] if command == "Q" else [(a + b) / 2 for a, b in zip(start, end)]
+                    for fraction in range(65):
+                        t = fraction / 64
+                        yield tuple((1-t)**2*a + 2*(1-t)*t*b + t**2*c for a, b, c in zip(start, control, end))
+                start = end
+
+        pages = read_drawio_pages(xml)
+        self.assertEqual([page.id for page in pages], ["rounded", "sharp", "detached", "inside", "hidden", "visible"])
+        for index, page in enumerate(pages):
+            with self.subTest(page=page.id):
+                target = self.root / f"quality-{page.id}.svg"
+                rendered = subprocess.run([exporter, "--export", "--format", "svg", "--page-index", str(index),
+                                           "--output", str(target), str(source)],
+                                          capture_output=True, text=True, timeout=90)
+                self.assertEqual(rendered.returncode, 0, rendered.stdout + rendered.stderr)
+                svg = ET.parse(target).getroot()
+                paths = [node for node in svg.iter() if node.tag.endswith("}path")
+                         and node.get("stroke", "").lower() == "#24578c"]
+                line = next(node.get("d") for node in paths if node.get("fill") == "none")
+                arrow = next(node.get("d") for node in paths if node.get("fill", "").lower() == "#24578c")
+                rects = {node.get("fill", "").lower(): node for node in svg.iter() if node.tag.endswith("}rect")}
+                quality = check_drawio_quality(xml, pages=[page], flow_layout=True)
+                self.assertEqual(bool(quality["problems"]), page.id == "sharp", quality)
+                for code, expected in (("edge_arrow_connection", page.id in {"detached", "inside"}),
+                                       ("branch_label", page.id == "hidden")):
+                    self.assertEqual(any(f"{code}: ab" in warning for warning in quality["layoutWarnings"]),
+                                     expected, quality)
+
+                if page.id in {"rounded", "sharp"}:
+                    x, y, w, h = (float(rects["#f4d7a0"].get(field)) for field in ("x", "y", "width", "height"))
+                    points = list(rendered_points(line))
+                    self.assertTrue(points)
+                    self.assertEqual(any(x < px < x+w and y < py < y+h for px, py in points), page.id == "sharp")
+                    if page.id == "rounded":
+                        self.assertTrue(any("rounded bend near obstacle" in item for item in quality["unchecked"]))
+
+                _, tip_y = (float(value) for value in re.findall(number, arrow)[:2])
+                offset = tip_y - float(rects["#b9d5ed"].get("y"))
+                if page.id == "detached":
+                    self.assertLess(offset, -20)
+                elif page.id == "inside":
+                    self.assertGreater(offset, 20)
+                else:
+                    self.assertLess(abs(offset), 3)
+
+                if page.id in {"hidden", "visible"}:
+                    spans = [node for node in svg.iter() if node.tag.endswith("}span")
+                             and "BRANCH_TEXT" in "".join(node.itertext())]
+                    self.assertTrue(any("visibility:visible" in node.get("style", "").replace(" ", "") for node in spans))
+                    self.assertEqual(any("opacity:0" in node.get("style", "").replace(" ", "") for node in spans),
+                                     page.id == "hidden")
+
+    def render_flow_terminal_fixture(self, name, points, connector, source_id="a", target_id="b"):
+        source = self.root / f"{name}.drawio"
+        self.output = self.root / name
+        waypoints = "".join(f'<mxPoint x="{x}" y="{y}"/>' for x, y in points)
+        source.write_text(f'''<mxGraphModel><root>
+  <mxCell id="0"/><mxCell id="1" parent="0"/>
+  <mxCell id="a" value="Start" parent="1" vertex="1" style="rounded=0;fillColor=#d6e9f7;strokeColor=none;">
+    <mxGeometry x="20" y="100" width="120" height="60" as="geometry"/>
+  </mxCell>
+  <mxCell id="b" value="Target" parent="1" vertex="1" style="rounded=0;fillColor=#b9d5ed;strokeColor=none;">
+    <mxGeometry x="380" y="100" width="120" height="60" as="geometry"/>
+  </mxCell>
+  <mxCell id="ab" source="{source_id}" target="{target_id}" parent="1" edge="1"
+      style="noEdgeStyle=1;rounded=0;strokeColor=#24578c;{connector}exitX=.5;exitPerimeter=0;entryX=.5;entryPerimeter=0;">
+    <mxGeometry relative="1" as="geometry"><Array as="points">{waypoints}</Array></mxGeometry>
+  </mxCell>
+</root></mxGraphModel>''', encoding="utf-8")
+        result = self.render("drawio", source, "--engine-cli", os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"],
+                             "--flow-layout", "--export", "svg", "--render-receipt")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        data = json.loads(result.stdout)
+        self.assertEqual(data["exportCheck"], "pass")
+        return data["drawioQuality"], ET.parse(self.output / "diagram.drawio.svg").getroot()
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_warns_when_arrow_reaches_boundary_from_inside(self):
+        cases = (("outside", 50, 0, "", False), ("inside", 250, 1, "", True),
+                 ("curve", 250, 1, "curved=1;", False))
+        for name, bend_y, exit_y, curve, crosses in cases:
+            with self.subTest(route=name):
+                connector = f"{curve}endArrow=block;exitY={exit_y};entryY=0;"
+                quality, svg = self.render_flow_terminal_fixture(name, [(80, bend_y), (440, bend_y)], connector)
+                self.assertEqual(quality["visualReview"], "required")
+                if curve:
+                    self.assertIn("page 1: ab: curved route and endpoint arrow need exported image review",
+                                  quality["unchecked"])
+                else:
+                    target = next(node for node in svg.iter() if node.tag.endswith("}rect")
+                                  and node.get("fill", "").lower() == "#b9d5ed")
+                    arrow = next(node for node in svg.iter() if node.tag.endswith("}path")
+                                 and node.get("fill", "").lower() == "#24578c")
+                    _, tip_y, _, base_y = map(float, re.findall(r"-?\d+(?:\.\d+)?", arrow.get("d"))[:4])
+                    top = float(target.get("y"))
+                    self.assertLess(abs(tip_y - top), 3)
+                    self.assertEqual(base_y > top, crosses)
+                self.assertEqual(any(warning.startswith("page 1: edge_arrow_connection: ab ")
+                                     for warning in quality["layoutWarnings"]), crosses, quality)
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_warns_when_route_reenters_terminal(self):
+        cases = (("through-target", 410, False, "edge_terminal_crossing"),
+                 ("along-boundary", 380, False, None),
+                 ("start-arrow", 440, True, "edge_arrow_connection"))
+        number = r"-?\d+(?:\.\d+)?"
+        for name, x, starts_inside, expected in cases:
+            with self.subTest(route=name):
+                if starts_inside:
+                    quality, svg = self.render_flow_terminal_fixture(
+                        name, [(x, 250), (80, 250)], "startArrow=block;endArrow=none;exitY=0;entryY=1;", "b", "a")
+                else:
+                    quality, svg = self.render_flow_terminal_fixture(
+                        name, [(80, 250), (x, 250), (x, 50), (440, 50)], "endArrow=block;exitY=1;entryY=0;")
+                target = next(node for node in svg.iter() if node.tag.endswith("}rect")
+                              and node.get("fill", "").lower() == "#b9d5ed")
+                arrow = next(node for node in svg.iter() if node.tag.endswith("}path")
+                             and node.get("fill", "").lower() == "#24578c")
+                left, top, width, height = (float(target.get(key)) for key in ("x", "y", "width", "height"))
+                _, tip_y, _, base_y = map(float, re.findall(number, arrow.get("d"))[:4])
+                self.assertLess(abs(tip_y - top), 3)
+                self.assertEqual(base_y > top, starts_inside)
+                if not starts_inside:
+                    line = next(node for node in svg.iter() if node.tag.endswith("}path")
+                                and node.get("stroke", "").lower() == "#24578c" and node.get("fill") == "none")
+                    coords = list(map(float, re.findall(number, line.get("d"))))
+                    points = list(zip(coords[::2], coords[1::2]))
+                    self.assertTrue(any(x1 == x2 and y1 > top + height and y2 < top
+                                        and (left < x1 < left + width if expected else x1 == left)
+                                        for (x1, y1), (x2, y2) in zip(points, points[1:])))
+                terminal_warnings = [warning for warning in quality["layoutWarnings"]
+                                     if warning.startswith(("page 1: edge_arrow_connection: ab ",
+                                                            "page 1: edge_terminal_crossing: ab "))]
+                if expected:
+                    self.assertEqual(len(terminal_warnings), 1, quality)
+                    self.assertTrue(terminal_warnings[0].startswith(f"page 1: {expected}: ab "), quality)
+                else:
+                    self.assertEqual(terminal_warnings, [], quality)
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_rejects_blank_drawio(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        source = self.root / "blank.drawio"
+        source.write_text('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                          '</root></mxGraphModel>', encoding="utf-8")
+        result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout",
+                             "--export", "svg", "--render-receipt")
+        report = json.loads(result.stdout)
+        self.assertNotEqual(result.returncode, 0, report)
+        self.assertFalse(report["valid"])
+        self.assertEqual(report["drawioQuality"]["status"], "fail")
+        self.assertEqual(report["officialCheck"], "not_run")
+        self.assertEqual(report["exportCheck"], "not_run")
+        self.assertEqual(report["problems"], ["page 1: no visible diagram vertices or edges to export"])
+        self.assertFalse(self.output.exists())
+
+        template = self.render("drawio", source, "--engine-cli", exporter)
+        self.assertEqual(template.returncode, 0, template.stdout + template.stderr)
+        self.assertEqual((self.output / "diagram.drawio").read_bytes(), source.read_bytes())
+        self.assertFalse((self.output / "diagram.drawio.svg").exists())
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_ignores_fully_transparent_nodes(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        for name, text_opacity, add_node, add_edge, renders in (
+                ("blank", 0, False, False, False), ("overlap", 0, True, False, True),
+                ("text-only", 100, False, False, True), ("anchor", 0, True, True, True)):
+            with self.subTest(case=name):
+                model = ET.fromstring('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                                      '</root></mxGraphModel>')
+                root = model.find("root")
+                ghost = ET.SubElement(root, "mxCell", id="ghost", parent="1", vertex="1", value="Anchor label",
+                                      style=f"fillColor=#d6e9f7;strokeColor=none;opacity=0;textOpacity={text_opacity};")
+                ET.SubElement(ghost, "mxGeometry", x="20", y="10", width="120", height="60", **{"as": "geometry"})
+                if add_node:
+                    node = ET.SubElement(root, "mxCell", id="node", parent="1", vertex="1", value="Visible node",
+                                         style="fillColor=#b9d5ed;strokeColor=none;")
+                    ET.SubElement(node, "mxGeometry", x="300" if add_edge else "20", y="10", width="120", height="60",
+                                  **{"as": "geometry"})
+                if add_edge:
+                    edge = ET.SubElement(root, "mxCell", id="link", parent="1", edge="1", source="ghost", target="node",
+                                         style="noEdgeStyle=1;endArrow=block;strokeColor=#24578c;exitX=1;exitY=.5;entryX=0;entryY=.5;")
+                    ET.SubElement(edge, "mxGeometry", relative="1", **{"as": "geometry"})
+                source = self.root / f"{name}.drawio"
+                ET.ElementTree(model).write(source, encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+                report = json.loads(result.stdout)
+                self.assertEqual(result.returncode == 0, renders, report)
+                if not renders:
+                    self.assertEqual(report["problems"], ["page 1: no visible diagram vertices or edges to export"])
+                    self.assertEqual(report["officialCheck"], "not_run")
+                    self.assertFalse(self.output.exists())
+                    continue
+                self.assertEqual(report["exportCheck"], "pass")
+                self.assertEqual(report["drawioQuality"]["status"], "pass", report)
+                svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
+                if text_opacity:
+                    self.assertTrue(any("Anchor label" in (node.text or "") for node in svg.iter()))
+                if add_edge:
+                    self.assertTrue(any(node.get("fill", "").lower() == "#24578c" for node in svg.iter()))
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_warns_for_zero_width_branch_labels(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        fixture = SCRIPT.parent / "fixtures/drawio-quality-boundaries.drawio"
+        model = ET.parse(fixture).find('./diagram[@id="hidden"]/mxGraphModel')
+        branch = model.find('.//mxCell[@id="ab"]')
+        base_style = branch.get("style").replace("html=1;", "")
+        cases = (("plain", False, "\u200b\u2060", True), ("html", True, "<span>&#8203;</span>", True),
+                 ("visible", False, "Review\u200bcomplete", False))
+        for name, html, value, missing in cases:
+            with self.subTest(label=name):
+                branch.set("style", base_style + f"html={int(html)};")
+                branch.set("value", value)
+                source = self.root / f"{name}.drawio"
+                ET.ElementTree(model).write(source, encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["exportCheck"], "pass")
+                warnings = report["drawioQuality"]["layoutWarnings"]
+                self.assertEqual(any("branch_label: ab " in warning for warning in warnings), missing, report)
+                if not missing:
+                    svg = (self.output / "diagram.drawio.svg").read_text(encoding="utf-8")
+                    self.assertIn("Review", svg)
+                    self.assertIn("complete", svg)
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_ignores_transparent_connector_strokes(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        cases = (("blank", 0, False, "", "no visible diagram vertices or edges"),
+                 ("transparent-crossing", 0, True, "", None),
+                 ("visible-crossing", 100, True, "", "edge_node: through intersects card"),
+                 ("label-only", 0, False, "Visible annotation", None))
+        for name, opacity, box, label, error in cases:
+            with self.subTest(case=name):
+                card = '''<mxCell id="card" parent="1" vertex="1" value="Visible box">
+                  <mxGeometry x="150" y="10" width="120" height="60" as="geometry"/>
+                </mxCell>''' if box else ""
+                source = self.root / f"{name}.drawio"
+                source.write_text(f'''<mxGraphModel><root>
+  <mxCell id="0"/><mxCell id="1" parent="0"/>{card}
+  <mxCell id="through" parent="1" edge="1" value="{label}"
+      style="noEdgeStyle=1;rounded=0;strokeColor=#24578c;endArrow=block;opacity={opacity};textOpacity={100 if label else 0};">
+    <mxGeometry relative="1" as="geometry">
+      <mxPoint x="20" y="40" as="sourcePoint"/><mxPoint x="400" y="40" as="targetPoint"/>
+    </mxGeometry>
+  </mxCell>
+</root></mxGraphModel>''', encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout",
+                                     "--export", "svg", "--render-receipt")
+                report = json.loads(result.stdout)
+                self.assertEqual(result.returncode == 0, error is None, report)
+                if error:
+                    self.assertTrue(any(error in problem for problem in report["problems"]), report)
+                    self.assertEqual(report["officialCheck"], "not_run")
+                    self.assertFalse(self.output.exists())
+                    continue
+                self.assertEqual(report["exportCheck"], "pass")
+                self.assertEqual(report["drawioQuality"]["status"], "pass", report)
+                svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
+                self.assertIn(label or "Visible box", "".join(svg.itertext()))
+                self.assertTrue(all(node.get("stroke-opacity") == "0" for node in svg.iter()
+                                    if node.get("stroke", "").lower() == "#24578c"))
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_export_uses_single_arrow_direction_for_branch_labels(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        cases = (("normal-fork", False, False, True), ("reverse-fork", True, True, True),
+                 ("mixed-fork", True, False, True), ("reverse-merge", True, True, False))
+        for name, reverse_upper, reverse_lower, fork in cases:
+            with self.subTest(case=name):
+                model = ET.fromstring('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                                      '</root></mxGraphModel>')
+                root = model.find("root")
+                for ident, x, y, color in (("hub", 200, 120, "#fde3bd"), ("upper", 480, 20, "#d6e9f7"),
+                                            ("lower", 480, 220, "#d6e9f7")):
+                    node = ET.SubElement(root, "mxCell", id=ident, parent="1", vertex="1", value=ident,
+                                         style=f"rounded=0;fillColor={color};strokeColor=none;")
+                    ET.SubElement(node, "mxGeometry", x=str(x), y=str(y), width="120", height="60", **{"as": "geometry"})
+                for dest, position, reverse in (("upper", ".25", reverse_upper), ("lower", ".75", reverse_lower)):
+                    if fork != reverse:
+                        source_id, target_id = "hub", dest
+                        ports = f"exitX=1;exitY={position};entryX=0;entryY=.5;"
+                    else:
+                        source_id, target_id = dest, "hub"
+                        ports = f"exitX=0;exitY=.5;entryX=1;entryY={position};"
+                    marker = "startArrow=block;endArrow=none;" if reverse else "endArrow=block;"
+                    edge = ET.SubElement(root, "mxCell", id=f"branch-{dest}", parent="1", edge="1",
+                                         source=source_id, target=target_id,
+                                         style=f"noEdgeStyle=1;rounded=0;strokeColor=#24578c;{ports}{marker}exitPerimeter=0;entryPerimeter=0;")
+                    ET.SubElement(edge, "mxGeometry", relative="1", **{"as": "geometry"})
+                source = self.root / f"{name}.drawio"
+                ET.ElementTree(model).write(source, encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["exportCheck"], "pass")
+                svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
+                arrows = [node for node in svg.iter() if node.tag.endswith("}path")
+                          and node.get("fill", "").lower() == "#24578c"]
+                self.assertEqual(len(arrows), 2)
+                receiving = next(node for node in svg.iter() if node.tag.endswith("}rect")
+                                 and node.get("fill", "").lower() == ("#d6e9f7" if fork else "#fde3bd"))
+                border = float(receiving.get("x")) + (0 if fork else float(receiving.get("width")))
+                for arrow in arrows:
+                    tip_x = float(re.findall(r"-?\d+(?:\.\d+)?", arrow.get("d"))[0])
+                    self.assertLess(abs(tip_x - border), 3)
+                warnings = [w for w in report["drawioQuality"]["layoutWarnings"] if "branch_label:" in w]
+                expected = ["hub -> upper", "hub -> lower"] if fork else []
+                self.assertEqual([w.split("(", 1)[1].split(")", 1)[0] for w in warnings], expected, report)
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_flow_paint_and_rendered_empty_page_share_the_same_boundary(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        cases = (("empty", "none", "", False), ("arrow", "block", "", False),
+                 ("label", "none", "Available", False), ("through-card", "none", "", True))
+        for name, arrow, label, crossing in cases:
+            with self.subTest(case=name):
+                node = ('<mxCell id="card" parent="1" vertex="1" value="Visible card">'
+                        '<mxGeometry x="150" y="10" width="120" height="60" as="geometry"/></mxCell>') if crossing else ""
+                source = self.root / f"{name}.drawio"
+                source.write_text(f'''<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>{node}
+<mxCell id="hidden-line" parent="1" edge="1" value="{label}"
+    style="noEdgeStyle=1;rounded=0;strokeColor=#24578c;startArrow=none;endArrow={arrow};strokeOpacity=0;">
+  <mxGeometry relative="1" as="geometry">
+    <mxPoint x="20" y="40" as="sourcePoint"/><mxPoint x="400" y="40" as="targetPoint"/>
+  </mxGeometry>
+</mxCell></root></mxGraphModel>''', encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout",
+                                     "--export", "svg", "--render-receipt")
+                report = json.loads(result.stdout)
+                self.assertEqual(result.returncode == 0, name != "empty", report)
+                self.assertEqual(report["officialCheck"], "pass", report)
+                if name == "empty":
+                    self.assertEqual(report["exportCheck"], "fail")
+                    self.assertFalse(self.output.exists())
+                    self.assertIn("no visible diagram content", " ".join(report["problems"]))
+                    continue
+                self.assertEqual(report["exportCheck"], "pass")
+                self.assertEqual(report["drawioQuality"]["renderedContent"], {"0": "present"})
+                svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
+                if arrow == "block":
+                    self.assertTrue(any(n.get("fill", "").lower() == "#24578c" and n.get("fill-opacity") != "0"
+                                        for n in svg.iter()))
+                elif label:
+                    self.assertIn(label, "".join(svg.itertext()))
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_equivalent_arrow_ends_share_connection_checks(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        for case, expected in (("floating", "without an attached target"),
+                               ("inside", "fixed arrow port inside right"), ("boundary", None)):
+            tips = []
+            for reverse in (False, True):
+                with self.subTest(case=case, start_arrow=reverse):
+                    model = ET.fromstring('<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>'
+                                          '</root></mxGraphModel>')
+                    root = model.find("root")
+                    for ident, x in (("left", "20"), ("right", "380")):
+                        if ident == "right" and case == "floating":
+                            continue
+                        box = ET.SubElement(root, "mxCell", id=ident, parent="1", vertex="1", value=ident)
+                        ET.SubElement(box, "mxGeometry", x=x, y="100", width="120", height="60", **{"as": "geometry"})
+                    port = ".5" if case == "inside" else "0"
+                    ends = ({"target": "left"} if reverse else {"source": "left"})
+                    if case != "floating":
+                        ends.update({"source" if reverse else "target": "right"})
+                    style = (f"startArrow=block;endArrow=none;exitX={port};entryX=1;" if reverse else
+                             f"startArrow=none;endArrow=block;exitX=1;entryX={port};")
+                    edge_id = "component: branch_label: marker" if case == "floating" and reverse else "edge"
+                    edge = ET.SubElement(root, "mxCell", id=edge_id, parent="1", edge="1", **ends,
+                                         style="noEdgeStyle=1;rounded=0;strokeColor=#24578c;exitY=.5;entryY=.5;"
+                                               "exitPerimeter=0;entryPerimeter=0;" + style)
+                    geometry = ET.SubElement(edge, "mxGeometry", relative="1", **{"as": "geometry"})
+                    if case == "floating":
+                        ET.SubElement(geometry, "mxPoint", x="330", y="130",
+                                      **{"as": "sourcePoint" if reverse else "targetPoint"})
+                    source = self.root / f"{case}-{reverse}.drawio"
+                    ET.ElementTree(model).write(source, encoding="utf-8")
+                    self.output = self.root / f"{case}-{reverse}"
+                    result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    quality = json.loads(result.stdout)["drawioQuality"]
+                    svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
+                    path = next(n.get("d") for n in svg.iter() if n.tag.endswith("}path")
+                                and n.get("fill", "").lower() == "#24578c")
+                    tips.append(re.findall(r"-?\d+(?:\.\d+)?", path)[:2])
+                    warnings = [w for w in quality["layoutWarnings"] if "edge_arrow_connection:" in w]
+                    self.assertEqual(len(warnings), int(expected is not None), quality)
+                    if expected:
+                        self.assertIn(expected, warnings[0])
+                    if edge_id != "edge":
+                        logs = self.output.with_name(self.output.name + ".diagram-logs")
+                        log = next(logs.glob("*.txt")).read_text(encoding="utf-8")
+                        self.assertIn("warning_codes: edge_arrow_connection\n", log)
+                        self.assertEqual(quality["layoutWarningCodes"], ["edge_arrow_connection"])
+            self.assertEqual(len(tips), 2)
+            self.assertEqual(tips[0], tips[1])
+
+    @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
+                         "requires an explicitly configured headless draw.io exporter")
+    def test_transparent_rich_text_does_not_count_as_visible_branch_or_page_content(self):
+        exporter = os.environ["DRAWIO_HEADLESS_REGRESSION_CLI"]
+        fixture = SCRIPT.parent / "fixtures/drawio-quality-boundaries.drawio"
+        model = ET.parse(fixture).find('./diagram[@id="hidden"]/mxGraphModel')
+        branch = model.find('.//mxCell[@id="ab"]')
+        source = self.root / "fork.drawio"
+        for name, label, missing in (
+                ("transparent", '<span style="color:transparent"><strong>Review</strong></span>', True),
+                ("override", '<span style="color:transparent"><strong style="color:#18304a">Review</strong></span>', False),
+                ("important-transparent", '<span style="color:transparent !important;color:#18304a">Review</span>', True),
+                ("important-visible", '<span style="color:#18304a !important;color:transparent">Review</span>', False)):
+            with self.subTest(case=name):
+                branch.set("value", label)
+                ET.ElementTree(model).write(source, encoding="utf-8")
+                self.output = self.root / name
+                result = self.render("drawio", source, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                quality = json.loads(result.stdout)["drawioQuality"]
+                self.assertEqual(any("branch_label: ab " in warning for warning in quality["layoutWarnings"]),
+                                 missing, quality)
+
+        blank = self.root / "transparent-label.drawio"
+        blank.write_text('''<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+  <mxCell id="hidden-line" parent="1" edge="1" value="&lt;span style=&quot;color:transparent&quot;&gt;Hidden text&lt;/span&gt;"
+      style="noEdgeStyle=1;rounded=0;startArrow=none;endArrow=none;strokeOpacity=0;html=1;">
+    <mxGeometry relative="1" as="geometry">
+      <mxPoint x="20" y="40" as="sourcePoint"/><mxPoint x="400" y="40" as="targetPoint"/>
+    </mxGeometry>
+  </mxCell>
+</root></mxGraphModel>''', encoding="utf-8")
+        self.output = self.root / "transparent-label"
+        result = self.render("drawio", blank, "--engine-cli", exporter, "--flow-layout", "--export", "svg")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        quality = json.loads(result.stdout)["drawioQuality"]
+        self.assertEqual(quality["renderedContent"], {"0": "unchecked"}, quality)
+        self.assertEqual(quality["status"], "partial")
+        self.assertEqual(quality["visualReview"], "required")
 
     def test_rejects_wrong_engine_or_provenance_in_evidence_manifest(self):
         for options, expected in (({"engine": "plantuml"}, "engine"),
@@ -807,6 +1280,199 @@ class NativeDiagramTest(unittest.TestCase):
         ):
             with self.subTest(diagram=diagram):
                 self.assertEqual(_material_refs(source, "mermaid", None, diagram_text=diagram), expected)
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_subgraph_end_does_not_require_evidence(self):
+        source, source_root, manifest = self.source_backed()
+        source = self.root / "approval.mmd"
+        statements = ('subgraph intake["Intake"]', 'subgraph approval["Approval"]',
+                      'A["Submit"] --> B["Review end state"]')
+        source.write_text("flowchart TB\n  {}\n    {}\n      {}\n    end\n  end;\n".format(*statements),
+                          encoding="utf-8")
+        facts = ("Intake workflow", "Approval stage", "Submit then review end state")
+        (source_root / "Flow.txt").write_text("\n".join(facts) + "\n", encoding="utf-8")
+        claims = [{"artifactRef": f"line:{line + 1}", "artifactQuote": statement,
+                   "statement": fact, "provenance": "EXTRACTED",
+                   "evidence": [{"path": "Flow.txt", "line": line, "quote": fact}]}
+                  for line, (statement, fact) in enumerate(zip(statements, facts), 1)]
+        payload = {"version": 2, "engine": "mermaid", "diagramType": "flowchart", "claims": claims}
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        options = ("--source-repo", str(source_root), "--evidence", str(manifest), "--export", "svg")
+        result = self.render("mermaid", source, *options)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["claimCoverage"], "complete")
+        self.assertEqual(report["exportCheck"], "pass")
+        self.assertIn("Review end state", (self.output / "diagram.mermaid.svg").read_text(encoding="utf-8"))
+
+        payload["claims"] = claims[:1]
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        self.output = self.root / "unclaimed"
+        result = self.render("mermaid", source, *options)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("evidence manifest lacks claims for: line:3, line:4\n", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_class_style_does_not_require_evidence(self):
+        source, source_root, manifest = self.source_backed()
+        source = self.root / "review.mmd"
+        edges = ('Request["Request"] --> Review["Review"]', 'Review --> classGate["Class status"]')
+        source.write_text("\n".join(("flowchart TB", *edges, "classDef emphasis fill:#eef6ff",
+                                     "class Review emphasis", "class Request,classGate emphasis")) + "\n",
+                          encoding="utf-8")
+        facts = ("Request goes to Review", "Review checks class status")
+        (source_root / "Flow.txt").write_text("\n".join(facts) + "\n", encoding="utf-8")
+        claims = [{"artifactRef": f"line:{number + 1}", "artifactQuote": edge, "statement": fact,
+                   "provenance": "EXTRACTED", "evidence": [{"path": "Flow.txt", "line": number, "quote": fact}]}
+                  for number, (edge, fact) in enumerate(zip(edges, facts), 1)]
+        payload = {"version": 2, "engine": "mermaid", "diagramType": "flowchart", "claims": claims}
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        options = ("--source-repo", str(source_root), "--evidence", str(manifest), "--export", "svg")
+        result = self.render("mermaid", source, *options)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        report = json.loads(result.stdout)
+        self.assertEqual(report["claimCoverage"], "complete")
+        self.assertEqual(report["exportCheck"], "pass")
+        svg = (self.output / "diagram.mermaid.svg").read_text(encoding="utf-8")
+        self.assertIn("#eef6ff", svg)
+        self.assertIn("Class status", svg)
+
+        payload["claims"] = claims[:1]
+        manifest.write_text(json.dumps(payload), encoding="utf-8")
+        self.output = self.root / "unclaimed"
+        result = self.render("mermaid", source, *options)
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("evidence manifest lacks claims for: line:3\n", result.stderr)
+        self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_graph_styles_and_sequence_end_do_not_require_evidence(self):
+        cases = []
+        for name, node_id in (("slash", "Review/QA"), ("leading-dash", "-Review")):
+            lines = ["flowchart TB", f'Request["Request"] --> {node_id}["Review"]',
+                     f'{node_id} --> Publish["Publish"]', "classDef emphasis fill:#eef6ff",
+                     f"class {node_id} emphasis"]
+            cases.append((name, "flowchart", lines, (2, 3), (2,)))
+        cases.append(("sequence-end", "sequence", ["sequenceDiagram", "participant A as Client",
+                                                   "participant B as Service", "alt Approved", "A->>B: Send",
+                                                   "else Declined", "A-->>B: Skip", "end"],
+                      (2, 3, 4, 5, 6, 7), (4, 5)))
+        for name, diagram_type, lines, material, missing in cases:
+            with self.subTest(case=name):
+                source = self.root / f"{name}.mmd"
+                source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                facts = self.root / f"{name}-facts"
+                facts.mkdir()
+                (facts / "flow.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+                claims = [{"artifactRef": f"line:{n}", "artifactQuote": lines[n - 1], "statement": lines[n - 1],
+                           "provenance": "EXTRACTED", "evidence": [{"path": "flow.txt", "line": n,
+                                                                     "quote": lines[n - 1]}]} for n in material]
+                manifest = self.root / f"{name}.json"
+                payload = {"version": 2, "engine": "mermaid", "diagramType": diagram_type, "claims": claims}
+                manifest.write_text(json.dumps(payload), encoding="utf-8")
+                options = ("--source-repo", str(facts), "--evidence", str(manifest), "--export", "svg")
+                self.output = self.root / name
+                result = self.render("mermaid", source, *options)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["claimCoverage"], "complete")
+                self.assertEqual(report["exportCheck"], "pass")
+                svg = ET.parse(self.output / "diagram.mermaid.svg").getroot()
+                if diagram_type == "flowchart":
+                    self.assertTrue(any("emphasis" in node.get("class", "").split() for node in svg.iter()))
+                else:
+                    self.assertIn("Approved", "".join(svg.itertext()))
+
+                payload["claims"] = [claim for n, claim in zip(material, claims) if n not in missing]
+                manifest.write_text(json.dumps(payload), encoding="utf-8")
+                self.output = self.root / f"{name}-unclaimed"
+                result = self.render("mermaid", source, *options)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("evidence manifest lacks claims for: " + ", ".join(f"line:{n}" for n in missing) + "\n",
+                              result.stderr)
+                self.assertFalse(self.output.exists())
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_unpiped_condition_declares_both_layout_endpoints(self):
+        facts = self.root / "business"
+        facts.mkdir()
+        for name, edge in (("unpiped", "A -- Approved --> B"), ("piped", "A -->|Approved| B"),
+                           ("label-with-ampersand", "A -- Approved & signed --> B"),
+                           ("dotted-unpiped", "A -. Approved .-> B"), ("dotted-piped", "A -.->|Approved| B")):
+            with self.subTest(case=name):
+                lines = ["flowchart LR", edge, 'C["Archive"]', "A ~~~ C"]
+                source = self.root / f"{name}.mmd"
+                source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                (facts / f"{name}.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+                claims = [{"artifactRef": f"line:{n}", "artifactQuote": lines[n - 1], "statement": lines[n - 1],
+                           "provenance": "EXTRACTED", "evidence": [{"path": f"{name}.txt", "line": n,
+                                                                     "quote": lines[n - 1]}]} for n in (2, 3)]
+                manifest = self.root / f"{name}.json"
+                evidence = {"version": 2, "engine": "mermaid", "diagramType": "flowchart", "claims": claims}
+                manifest.write_text(json.dumps(evidence), encoding="utf-8")
+                flags = ("--source-repo", str(facts), "--evidence", str(manifest), "--export", "svg")
+                self.output = self.root / name
+                result = self.render("mermaid", source, *flags)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["claimCoverage"], "complete")
+                self.assertEqual(report["exportCheck"], "pass")
+
+                evidence["claims"] = claims[1:]
+                manifest.write_text(json.dumps(evidence), encoding="utf-8")
+                self.output = self.root / f"{name}-unclaimed"
+                result = self.render("mermaid", source, *flags)
+                self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                self.assertIn("evidence manifest lacks claims for: line:2\n", result.stderr)
+
+    @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
+                         "official Mermaid CLI unavailable")
+    def test_mermaid_layout_and_unknown_statements_keep_evidence_boundary(self):
+        cases = (
+            ("layout-link", "flowchart", ['flowchart LR', 'A["Request"]', 'B["Review"]', 'C["Publish"]',
+                                         'A --> B', 'B ~~~ C', 'C ~~~ D["New step"]'], (2, 3, 4, 5, 7), (), (5, 7)),
+            ("sequence-highlight", "sequence", ['sequenceDiagram', 'participant A as Client',
+                                                'participant B as Worker', 'rect rgb(235, 245, 255)',
+                                                'A->>B: Run', 'end'], (2, 3, 5), (), (5,)),
+            ("unknown", "flowchart", ['flowchart LR', 'A --> B', 'click A "https://example.invalid/"'],
+             (2,), ("line:3",), ()),
+        )
+        for name, diagram_type, lines, material, unchecked, missing in cases:
+            with self.subTest(case=name):
+                source = self.root / f"{name}.mmd"
+                source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                repo = self.root / f"{name}-repo"
+                repo.mkdir()
+                (repo / "facts.txt").write_bytes(source.read_bytes())
+                claims = [{"artifactRef": f"line:{n}", "artifactQuote": lines[n - 1], "statement": lines[n - 1],
+                           "provenance": "EXTRACTED", "evidence": [{"path": "facts.txt", "line": n,
+                                                                     "quote": lines[n - 1]}]} for n in material]
+                manifest = self.root / f"{name}.json"
+                payload = {"version": 2, "engine": "mermaid", "diagramType": diagram_type, "claims": claims}
+                manifest.write_text(json.dumps(payload), encoding="utf-8")
+                flags = ("--source-repo", str(repo), "--evidence", str(manifest), "--export", "svg")
+                self.output = self.root / name
+                result = self.render("mermaid", source, *flags)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                report = json.loads(result.stdout)
+                self.assertEqual(report["claimCoverage"], "partial" if unchecked else "complete")
+                self.assertEqual(report.get("uncheckedStatements", []), list(unchecked))
+                self.assertEqual(report["exportCheck"], "pass")
+                if missing:
+                    payload["claims"] = [claim for n, claim in zip(material, claims) if n not in missing]
+                    manifest.write_text(json.dumps(payload), encoding="utf-8")
+                    self.output = self.root / f"{name}-unclaimed"
+                    result = self.render("mermaid", source, *flags)
+                    self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+                    self.assertIn("evidence manifest lacks claims for: " + ", ".join(f"line:{n}" for n in missing) + "\n",
+                                  result.stderr)
+                    self.assertFalse(self.output.exists())
 
     @unittest.skipUnless(os.environ.get("MERMAID_OFFICIAL_CLI") or shutil.which("mmdc"),
                          "official Mermaid CLI unavailable")

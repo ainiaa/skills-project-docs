@@ -79,7 +79,10 @@ def validate_render_binding(receipt, diagram, *, drawio_source=None, plantuml_so
             raise ValueError("旧渲染回执未绑定 PlantUML include，请重新渲染")
     page_ids = None
     if engine == "drawio":
-        from drawio_quality import read_drawio_pages
+        if __package__:
+            from .drawio_quality import read_drawio_pages
+        else:
+            from drawio_quality import read_drawio_pages
 
         if drawio_source is None or hashlib.sha256(drawio_source).hexdigest() != source["sha256"]:
             raise ValueError("渲染回执缺少对应的 draw.io 图源")
