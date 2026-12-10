@@ -21,8 +21,10 @@ from unittest.mock import patch
 
 if __package__:
     from scripts import build_npx_bundles
+    from scripts.product_dependencies import REQUIRED
 else:
     import build_npx_bundles
+    from product_dependencies import REQUIRED
 
 sources = build_npx_bundles.sources
 
@@ -191,7 +193,7 @@ class NpxInstallTests(unittest.TestCase):
         shared_validators = [Path("scripts/diagram_diagnostics.py"), Path("scripts/diagram_render_receipt.py"), Path("scripts/export_file_checks.py"),
                              Path("scripts/png_validation.py")]
         with patch.object(build_npx_bundles.subprocess, "check_output", return_value=inventory):
-            self.assertEqual(build_npx_bundles.sources(), sorted(kept + shared_validators))
+            self.assertEqual(build_npx_bundles.sources(set()), sorted(kept + shared_validators))
 
     def test_prototype_guide_names_a_journey_shipped_with_the_installed_runner(self):
         bundle = ROOT / "skills/project-docs-product/.bundle"
@@ -322,6 +324,45 @@ class NpxInstallTests(unittest.TestCase):
             env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
                    "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state")}
             self.assertEqual(sorted(self.codex_skill_names(root, env)), sorted(NAMES))
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_mixed_diagram_installation_loads_once(self):
+        for standalone_first in (False, True):
+            with self.subTest(standalone_first=standalone_first), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                host = root / "codex-home"
+                for name, references in REQUIRED.items():
+                    dependency = host / "skills" / name
+                    dependency.mkdir(parents=True)
+                    (dependency / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test fixture\n---\n")
+                    for reference in references:
+                        (dependency / reference).write_text("# Reference\n")
+
+                diagram = root / "fixture-upstream" / "skills/project-docs-diagram"
+                upstream = os.environ.get("PROJECT_DOCS_DIAGRAM_TEST_ROOT")
+                source = Path(upstream) / "skills/project-docs-diagram" if upstream else ROOT / "skills/project-docs-diagram"
+                shutil.copytree(source, diagram)
+                (diagram / "fixture-origin").write_text("standalone install\n")
+                env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(host),
+                       "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
+                       "UNDERSTAND_RENDERER_HOME": str(root / "renderers"),
+                       "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1"}
+                suite = ["bash", str(ROOT / "install.sh"), "--host", "codex", "--no-engines"]
+                standalone = ["npx", "-y", SKILLS_CLI, "add", str(diagram.parents[1]),
+                              "--skill", "project-docs-diagram", "-g", "-a", "codex", "-y"]
+                commands = (standalone, suite) if standalone_first else (suite, standalone)
+                for command in commands:
+                    result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(self.codex_skill_names(root, env).count("project-docs-diagram"), 1)
+                marker = root / ".agents/skills/project-docs-diagram/fixture-origin"
+                self.assertEqual(marker.read_text(), "standalone install\n")
+                for option in ("--doctor", "--uninstall"):
+                    result = subprocess.run([*suite, option], cwd=root, env=env,
+                                            capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual(self.codex_skill_names(root, env), ["project-docs-diagram"])
+                self.assertEqual(marker.read_text(), "standalone install\n")
 
     def codex_skill_names(self, root, env):
         process = subprocess.Popen(["codex", "app-server"], cwd=root, env=env, text=True,

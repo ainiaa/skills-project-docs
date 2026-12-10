@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+import json
 import posixpath
 import re
 import shutil
@@ -10,6 +11,11 @@ import subprocess
 import tempfile
 from pathlib import Path
 from urllib.parse import quote, unquote
+
+if __package__:
+    from . import sync_diagram
+else:
+    import sync_diagram
 
 ROOT = Path(__file__).resolve().parent.parent
 NAMES = ("project-docs", "project-docs-api", "project-docs-diagram",
@@ -114,12 +120,28 @@ def repository_sources():
     return {Path(path) for path in output.decode().split("\0") if path and "/.bundle/" not in path}
 
 
-def sources():
-    return sorted(path for path in repository_sources() | set(map(Path, IMAGE_VALIDATION)) | {Path("scripts/diagram_diagnostics.py")} if runtime_source(path))
+def locked_diagram_sources():
+    path = ROOT / sync_diagram.LOCK
+    if not path.exists():
+        return set()
+    lock = json.loads(path.read_bytes())
+    sync_diagram.check(ROOT, lock)
+    return {Path(name) for name in lock["files"]}
 
 
-def bundle_sources(name, paths):
+def sources(locked=None):
+    if locked is None:
+        locked = locked_diagram_sources()
+    candidates = repository_sources() | set(map(Path, IMAGE_VALIDATION)) | {Path("scripts/diagram_diagnostics.py")}
+    return sorted(locked | {path for path in candidates if runtime_source(path)})
+
+
+def bundle_sources(name, paths, locked=None):
     declared = {Path(path) for path in COMMON | BUNDLE_CONTENTS[name]}
+    if DIAGRAM_RUNTIME <= BUNDLE_CONTENTS[name]:
+        if locked is None:
+            locked = locked_diagram_sources()
+        declared |= locked - {Path(path) for path in DIAGRAM - DIAGRAM_RUNTIME}
     return [path for path in paths
             if (path in declared or declared.intersection(path.parents))
             and (path.parent != PRODUCT_JOURNEY or name == "project-docs-product")]
@@ -207,17 +229,18 @@ def main():
     else:
         from lifecycle_checklist import load_catalog
     load_catalog(verify_sources=True)
-    paths = sources()
+    locked = locked_diagram_sources()
+    paths = sources(locked)
     for path in paths:
         validate_source(path)
     try:
         captured = capture_curved_example(paths)
     except (OSError, ValueError) as error:
         parser.error(f"苹果入库曲线示例：{error}")
-    repository = repository_sources() if any(path.suffix == ".md" for path in paths) else set()
+    repository = repository_sources() | locked if any(path.suffix == ".md" for path in paths) else set()
     failed = False
     for name in NAMES:
-        selected = set(bundle_sources(name, paths))
+        selected = set(bundle_sources(name, paths, locked))
         expected = {snapshot_path(path): path for path in selected}
         if len(expected) != len(selected):
             raise ValueError("snapshot paths collide")

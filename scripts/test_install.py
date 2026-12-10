@@ -29,10 +29,13 @@ class InstallTests(unittest.TestCase):
         legacy = self.root / 'project/docs/.pdlc-state/state.json'
         legacy.parent.mkdir(parents=True)
         legacy.write_bytes(b'{"old":"preserve"}\n')
+        canonical = self.root / '.agents/skills/project-docs-diagram'
+        saved_links['project-docs-diagram'] = str(canonical)
         for _ in range(2):
             result = self.run_installer()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(saved_links, {name: os.readlink(skills / name) for name in names})
+            self.assertEqual(canonical.resolve(), REPOSITORY / 'skills/project-docs-diagram')
             self.assertEqual((skills / 'project-docs-engineering').resolve(),
                              REPOSITORY / 'skills/project-docs-engineering')
             self.assertEqual(legacy.read_bytes(), b'{"old":"preserve"}\n')

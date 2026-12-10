@@ -3,6 +3,8 @@ set -euo pipefail
 
 SOURCE_DIR="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 CODEX_SKILLS_DIR="${CODEX_HOME:-${HOME}/.codex}/skills"
+CODEX_DIAGRAM_DIR="$HOME/.agents/skills/project-docs-diagram"
+DIAGRAM_SOURCE="$SOURCE_DIR/skills/project-docs-diagram"
 CLAUDE_SKILLS_DIR="${CLAUDE_HOME:-${HOME}/.claude}/skills"
 ZCODE_SKILLS_DIR="${HOME}/.zcode/skills"
 DSH_SKILLS_DIR="${HOME}/.dsh/skills"
@@ -85,6 +87,50 @@ old_install() {
   done
   parent="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || return 1
   [[ "$parent/$suffix" == "$source" ]]
+}
+
+codex_diagram_entry() {
+  [[ "$1" == "$CODEX_SKILLS_DIR" && "$2" == project-docs-diagram ]]
+}
+
+codex_diagram_alias() {
+  [[ -L "$1" && "$(readlink "$1")" == "$CODEX_DIAGRAM_DIR" ]]
+}
+
+valid_codex_diagram() {
+  [[ -f "$CODEX_DIAGRAM_DIR/SKILL.md" ]] &&
+    awk 'NR == 1 && $0 != "---" { exit }
+         NR > 1 && $0 == "---" { closed = 1; exit }
+         /^name:[[:space:]]*project-docs-diagram[[:space:]]*$/ { valid = 1 }
+         END { exit !(closed && valid) }' "$CODEX_DIAGRAM_DIR/SKILL.md"
+}
+
+check_codex_diagram_install() {
+  local target="$1"
+  if [[ "$target" != "$CODEX_DIAGRAM_DIR" && ( -e "$target" || -L "$target" ) ]] &&
+     ! codex_diagram_alias "$target" && ! old_install "$target" "$DIAGRAM_SOURCE"; then
+    echo "Error: refusing to replace unrelated path: $target" >&2
+    return 1
+  fi
+  if [[ ( -e "$CODEX_DIAGRAM_DIR" || -L "$CODEX_DIAGRAM_DIR" ) ]] &&
+     ! old_install "$CODEX_DIAGRAM_DIR" "$DIAGRAM_SOURCE" && ! valid_codex_diagram; then
+    echo "Error: invalid existing drawing Skill: $CODEX_DIAGRAM_DIR" >&2
+    return 1
+  fi
+}
+
+install_codex_diagram() {
+  local target="$1"
+  check_codex_diagram_install "$target" || return
+  mkdir -p "$(dirname "$CODEX_DIAGRAM_DIR")"
+  if [[ ! -e "$CODEX_DIAGRAM_DIR" && ! -L "$CODEX_DIAGRAM_DIR" ]]; then
+    ln -s "$DIAGRAM_SOURCE" "$CODEX_DIAGRAM_DIR"
+  fi
+  if [[ "$(dirname "$target")" -ef "$(dirname "$CODEX_DIAGRAM_DIR")" ]] || codex_diagram_alias "$target"; then
+    return
+  fi
+  if old_install "$target" "$DIAGRAM_SOURCE"; then rm "$target"; fi
+  ln -s "$CODEX_DIAGRAM_DIR" "$target"
 }
 
 while [[ $# -gt 0 ]]; do
@@ -227,6 +273,10 @@ if [[ "$ACTION" != doctor ]]; then
     fi
     for index in "${!SKILL_NAMES[@]}"; do
       target="$skills_dir/${SKILL_NAMES[$index]}"
+      if codex_diagram_entry "$skills_dir" "${SKILL_NAMES[$index]}"; then
+        check_codex_diagram_install "$target"
+        continue
+      fi
       if ! same_install "$target" "${SOURCES[$index]}" &&
          ! old_install "$target" "${SOURCES[$index]}" && [[ -e "$target" || -L "$target" ]]; then
         echo "Error: refusing to replace unrelated path: $target" >&2
@@ -279,6 +329,11 @@ case "$ACTION" in
       mkdir -p "$skills_dir"
       for index in "${!SKILL_NAMES[@]}"; do
         target="$skills_dir/${SKILL_NAMES[$index]}"
+        if codex_diagram_entry "$skills_dir" "${SKILL_NAMES[$index]}"; then
+          install_codex_diagram "$target"
+          echo "project-docs-diagram → $CODEX_DIAGRAM_DIR"
+          continue
+        fi
         if same_install "$target" "${SOURCES[$index]}"; then
           echo "${SKILL_NAMES[$index]} is already installed → $target"
         else
@@ -307,6 +362,18 @@ case "$ACTION" in
     for skills_dir in "${SKILLS_DIRS[@]}"; do
       for index in "${!SKILL_NAMES[@]}"; do
         target="$skills_dir/${SKILL_NAMES[$index]}"
+        if codex_diagram_entry "$skills_dir" "${SKILL_NAMES[$index]}"; then
+          if valid_codex_diagram && [[ "$target" -ef "$CODEX_DIAGRAM_DIR" ]]; then
+            echo "project-docs-diagram is available → $CODEX_DIAGRAM_DIR"
+          elif [[ ! -e "$CODEX_DIAGRAM_DIR" && ! -L "$CODEX_DIAGRAM_DIR" ]] &&
+               same_install "$target" "$DIAGRAM_SOURCE" && [[ -s "$target/SKILL.md" ]]; then
+            echo "project-docs-diagram uses the legacy link → $target"
+          else
+            echo "project-docs-diagram is missing or installed in conflicting locations: $target and $CODEX_DIAGRAM_DIR" >&2
+            status=1
+          fi
+          continue
+        fi
         if same_install "$target" "${SOURCES[$index]}"; then
           if [[ -f "$target/SKILL.md" && -r "$target/SKILL.md" && -s "$target/SKILL.md" ]]; then
             echo "${SKILL_NAMES[$index]} ${version} is installed → $target"
@@ -333,6 +400,11 @@ case "$ACTION" in
     for skills_dir in "${SKILLS_DIRS[@]}"; do
       for index in "${!SKILL_NAMES[@]}"; do
         target="$skills_dir/${SKILL_NAMES[$index]}"
+        if codex_diagram_entry "$skills_dir" "${SKILL_NAMES[$index]}"; then
+          if codex_diagram_alias "$target" || old_install "$target" "$DIAGRAM_SOURCE"; then rm "$target"; fi
+          if old_install "$CODEX_DIAGRAM_DIR" "$DIAGRAM_SOURCE"; then rm "$CODEX_DIAGRAM_DIR"; fi
+          continue
+        fi
         if same_install "$target" "${SOURCES[$index]}" || old_install "$target" "${SOURCES[$index]}"; then
           rm "$target"
           echo "Uninstalled ${SKILL_NAMES[$index]} → $target"

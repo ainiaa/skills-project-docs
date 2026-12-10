@@ -11,5 +11,8 @@ skills/project-docs-product/assets/examples/access-request/evidence/
 
 # Local code indexes are not distributable skill assets.
 .codegraph/
+/.diagram-sync-transaction/
+/.diagram-sync-prepare-*/
+/.diagram-sync-clean-*/
 
 /post-to-wechat/
