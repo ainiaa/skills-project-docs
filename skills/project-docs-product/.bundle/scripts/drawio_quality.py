@@ -13,7 +13,10 @@ from enum import StrEnum
 from html.parser import HTMLParser
 from urllib.parse import quote, unquote
 
-from export_file_checks import inline_css
+if __package__:
+    from .export_file_checks import inline_css
+else:
+    from export_file_checks import inline_css
 
 
 DIAMOND_VERTICES = {(0, .5), (1, .5), (.5, 0), (.5, 1)}
