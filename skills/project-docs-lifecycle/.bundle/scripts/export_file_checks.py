@@ -85,12 +85,12 @@ def drawio_svg_content(path):
     def tag(node):
         return node.tag.removeprefix(SVG_NAMESPACE)
 
-    # The exporter can emit a color-only adaptive background rule on the SVG root.
-    background_rule = (r"@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{\s*#"
-                       + re.escape(root.get("id", "")) + r"\s*\{\s*--ge-adaptive-bg:\s*[^{};]+;\s*\}\s*\}")
+    # The exporter can declare adaptive foreground and background colors on the SVG root.
+    theme_rule = (r"@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{\s*#"
+                  + re.escape(root.get("id", "")) + r"\s*\{\s*(?:--ge-adaptive-(?:bg|fg):\s*[^{};]+;\s*)+\}\s*\}")
     for sheet in root.iter(SVG_NAMESPACE + "style"):
         css = (sheet.text or "").strip()
-        if css and not re.fullmatch(background_rule, css):
+        if css and not re.fullmatch(theme_rule, css):
             return "unchecked"
     children = [node for node in root if tag(node) not in {"defs", "title", "desc", "metadata", "style"}]
     if children:

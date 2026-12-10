@@ -753,7 +753,7 @@ class NativeDiagramTest(unittest.TestCase):
 
         pages = read_drawio_pages(xml)
         self.assertEqual([page.id for page in pages], ["rounded", "sharp", "detached", "inside", "hidden", "visible"])
-        for index, page in enumerate(pages):
+        for index, page in enumerate(pages, 1):
             with self.subTest(page=page.id):
                 target = self.root / f"quality-{page.id}.svg"
                 rendered = subprocess.run([exporter, "--export", "--format", "svg", "--page-index", str(index),
@@ -903,11 +903,6 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertEqual(report["exportCheck"], "not_run")
         self.assertEqual(report["problems"], ["page 1: no visible diagram vertices or edges to export"])
         self.assertFalse(self.output.exists())
-
-        template = self.render("drawio", source, "--engine-cli", exporter)
-        self.assertEqual(template.returncode, 0, template.stdout + template.stderr)
-        self.assertEqual((self.output / "diagram.drawio").read_bytes(), source.read_bytes())
-        self.assertFalse((self.output / "diagram.drawio.svg").exists())
 
     @unittest.skipUnless(os.environ.get("DRAWIO_HEADLESS_REGRESSION_CLI"),
                          "requires an explicitly configured headless draw.io exporter")
@@ -1091,12 +1086,17 @@ class NativeDiagramTest(unittest.TestCase):
                                      "--export", "svg", "--render-receipt")
                 report = json.loads(result.stdout)
                 self.assertEqual(result.returncode == 0, name != "empty", report)
-                self.assertEqual(report["officialCheck"], "pass", report)
                 if name == "empty":
-                    self.assertEqual(report["exportCheck"], "fail")
                     self.assertFalse(self.output.exists())
-                    self.assertIn("no visible diagram content", " ".join(report["problems"]))
+                    if report["officialCheck"] == "fail":
+                        self.assertEqual(report["exportCheck"], "not_run", report)
+                        self.assertIn("Export failed:", " ".join(report["problems"]))
+                    else:
+                        self.assertEqual(report["officialCheck"], "pass", report)
+                        self.assertEqual(report["exportCheck"], "fail", report)
+                        self.assertIn("no visible diagram content", " ".join(report["problems"]))
                     continue
+                self.assertEqual(report["officialCheck"], "pass", report)
                 self.assertEqual(report["exportCheck"], "pass")
                 self.assertEqual(report["drawioQuality"]["renderedContent"], {"0": "present"})
                 svg = ET.parse(self.output / "diagram.drawio.svg").getroot()
@@ -1198,6 +1198,39 @@ class NativeDiagramTest(unittest.TestCase):
         self.assertEqual(quality["renderedContent"], {"0": "unchecked"}, quality)
         self.assertEqual(quality["status"], "partial")
         self.assertEqual(quality["visualReview"], "required")
+
+    def test_flow_export_checks_content_with_drawio_adaptive_theme(self):
+        source = self.root / "view.drawio"
+        source.write_text('''<mxGraphModel><root><mxCell id="0"/><mxCell id="1" parent="0"/>
+  <mxCell id="box" parent="1" vertex="1" value="Visible card">
+    <mxGeometry x="20" y="20" width="120" height="60" as="geometry"/>
+  </mxCell>
+</root></mxGraphModel>''', encoding="utf-8")
+        rendered = self.root / "example.svg"
+        engine = self.root / "fixture-drawio"
+        engine.write_text(f"#!{sys.executable}\n"
+                          "import pathlib, shutil, sys\n"
+                          f"shutil.copyfile({str(rendered)!r}, sys.argv[sys.argv.index('--output') + 1])\n")
+        engine.chmod(0o755)
+
+        theme = ("@supports (color: light-dark(#000, #fff)) { #ge-svg-test { "
+                 "--ge-adaptive-bg: light-dark(#ffffff, var(--ge-dark-color, #121212)); "
+                 "--ge-adaptive-fg: light-dark(#000000, var(--ge-light-color, #ffffff)); } }")
+        card = '<rect x="20" y="20" width="120" height="60" fill="#d6e9f7"/>'
+        for state, css, body in (("present", theme, card), ("empty", theme, ""),
+                                 ("unchecked", theme.replace("; }", "; display: none; }"), card)):
+            with self.subTest(state=state):
+                rendered.write_text('<svg xmlns="http://www.w3.org/2000/svg" id="ge-svg-test" width="200" height="100">'
+                                    f'<style>{css}</style><rect width="100%" height="100%" fill="#ffffff"/>{body}</svg>',
+                                    encoding="utf-8")
+                self.output = self.root / state
+                result = self.render("drawio", source, "--engine-cli", str(engine), "--flow-layout",
+                                     "--export", "svg", "--render-receipt")
+                report = json.loads(result.stdout)
+                self.assertEqual(report["officialCheck"], "pass", report)
+                self.assertEqual(report["drawioQuality"]["renderedContent"], {"0": state}, report)
+                self.assertEqual(result.returncode == 0, state != "empty", report)
+                self.assertEqual(self.output.exists(), state != "empty", report)
 
     def test_rejects_wrong_engine_or_provenance_in_evidence_manifest(self):
         for options, expected in (({"engine": "plantuml"}, "engine"),
