@@ -7,16 +7,42 @@ import re
 import unicodedata
 import xml.etree.ElementTree as ET
 import zlib
-from collections import Counter, defaultdict
+from collections import defaultdict
 from dataclasses import dataclass, field
+from enum import StrEnum
 from html.parser import HTMLParser
 from urllib.parse import quote, unquote
 
+if __package__:
+    from .export_file_checks import inline_css
+else:
+    from export_file_checks import inline_css
+
 
 DIAMOND_VERTICES = {(0, .5), (1, .5), (.5, 0), (.5, 1)}
+DIRECTIONAL_ARROWHEADS = {"async", "block", "blockThin", "classic", "classicThin", "doubleBlock",
+                          "open", "openAsync", "openThin"}
+FILLED_ARROWHEADS = (DIRECTIONAL_ARROWHEADS - {"open", "openAsync", "openThin"}
+                     | {"box", "circle", "diamond", "diamondThin", "oval"})
 STRAIGHT_ROUTE_AXIS = {"straight-horizontal": 1, "straight-vertical": 0}
-# Source-space screening only; the intended display scale still needs visual review.
-SHORT_FLOW_EDGE = 24
+EDGE_ENDS = (("source", "exit", "start", "sourcePoint", 0), ("target", "entry", "end", "targetPoint", -1))
+# draw.io's LINE_ARCSIZE is a diameter, and draw.io rounds edges by default.
+DEFAULT_LINE_ARC_SIZE = 20
+HTML_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta",
+                  "param", "source", "track", "wbr"}
+
+
+class DrawioWarning(StrEnum):
+    BRANCH_LABEL = "branch_label"
+    EDGE_ARROW_CONNECTION = "edge_arrow_connection"
+    EDGE_CROSSING = "edge_crossing"
+    EDGE_DETOUR = "edge_detour"
+    EDGE_MIXED_ROUTING = "edge_mixed_routing"
+    EDGE_OVERLAP = "edge_overlap"
+    EDGE_TERMINAL_CROSSING = "edge_terminal_crossing"
+    EDGE_TOUCH = "edge_touch"
+    NODE_SPACING = "node_spacing"
+    ROUTE_ALIGNMENT = "route_alignment"
 
 
 def _number(value):
@@ -30,69 +56,120 @@ def _style(value):
     return dict(part.split("=", 1) for part in value.split(";") if "=" in part)
 
 
+def _curved_route(style):
+    return style.get("curved") == "1" or style.get("bezier") == "1"
+
+
 def _unmeasured_label(style):
     return style.get("placeholders") == "1" or style.get("overflow") == "visible" or any(
         key in style for key in ("textRotation", "labelPosition", "verticalLabelPosition", "labelWidth", "horizontal"))
 
 
+def _zero_opacity(value):
+    return re.fullmatch(r"[+-]?(?:0+(?:\.0*)?|\.0+)%?", value.strip()) is not None
+
+
 def _label_visible(style):
-    opacity = style.get("textOpacity", "100")
-    return style.get("noLabel") != "1" and not re.fullmatch(r"0+(?:\.0*)?%?", opacity.strip())
+    return style.get("noLabel") != "1" and not _zero_opacity(style.get("textOpacity", "100"))
 
 
 class _Text(HTMLParser):
     def __init__(self, size, html=False):
         super().__init__()
-        self.stack = [size]
+        self.stack = [(None, size, False, False, False)]
         self.lines = [[]]
         self.unsupported = False
+        self.visibility_unknown = False
+        self.has_painted_text = False
         self.html = html
         self.margin = 0
 
     def handle_starttag(self, tag, attrs):
-        if tag not in {"div", "p", "br", "span", "b", "strong", "i", "em", "u"}:
-            self.unsupported = True
         attrs = dict(attrs)
-        css = dict((key.strip().lower(), value.strip()) for part in (attrs.get("style") or "").split(";")
-                   if ":" in part for key, value in [part.split(":", 1)])
-        if (tag == "p" or attrs.get("class") or any(key not in {
-                "font-size", "font-weight", "font-style", "font-family", "color",
-                "background-color", "text-decoration", "margin-top"} for key in css)):
+        css = inline_css(attrs.get("style") or "")
+        _, current_size, ancestor_suppressed, ancestor_visibility_hidden, ancestor_transparent_color = self.stack[-1]
+        display, visibility, opacity, color = (css.get(key, "").lower()
+                                               for key in ("display", "visibility", "opacity", "color"))
+        # A child can override visibility, but it cannot undo its parent's display/opacity.
+        suppressed = ancestor_suppressed or display == "none" or _zero_opacity(opacity) or ("hidden" in attrs and not display)
+        visibility_hidden = visibility == "hidden" if visibility in {"hidden", "visible"} else ancestor_visibility_hidden
+        transparent_color = (ancestor_transparent_color if color in {"", "inherit", "unset", "currentcolor"}
+                             else color == "transparent")
+        known_tag = tag in {"div", "p", "br", "span", "b", "strong", "i", "em", "u"}
+        text_styles = {"font-size", "font-weight", "font-style", "font-family", "color", "background-color",
+                       "text-decoration", "margin-top"}
+        if not known_tag or tag == "p" or attrs.get("class") or "hidden" in attrs or css.keys() - text_styles:
             self.unsupported = True
+        if not suppressed and (
+                not known_tag or attrs.get("class") or css.keys() - text_styles - {"visibility"}
+                or visibility not in {"", "hidden", "visible"} or color.startswith("var(")
+                or color in {"revert", "revert-layer"}):
+            self.visibility_unknown = True
         for key in ("font-size", "margin-top"):
             if key in css and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?px", css[key]):
                 self.unsupported = True
         if tag == "br":
-            self.lines.append([("", self.stack[-1])])
+            if not (suppressed or visibility_hidden):
+                self.lines.append([("", current_size)])
+            return
+        if tag in HTML_VOID_TAGS:
             return
         if tag in {"div", "p"} and self.lines[-1]:
             self.lines.append([])
         size = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)px", css.get("font-size", ""))
-        self.stack.append(_number(size[1]) if size else self.stack[-1])
+        self.stack.append((tag, _number(size[1]) if size else current_size,
+                           suppressed, visibility_hidden, transparent_color))
         margin = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)px", css.get("margin-top", ""))
         self.margin += _number(margin[1]) if margin else 0
 
     def handle_endtag(self, tag):
-        if tag == "br":
+        if tag in HTML_VOID_TAGS:
             return
         if tag in {"div", "p"} and self.lines[-1]:
             self.lines.append([])
         if len(self.stack) > 1:
+            if self.stack[-1][0] != tag:
+                self.visibility_unknown = True
             self.stack.pop()
 
     def handle_data(self, data):
+        _, current_size, suppressed, visibility_hidden, transparent_color = self.stack[-1]
+        if suppressed or visibility_hidden:
+            return
         if self.html:
+            if not transparent_color and _has_nonblank_label_text(data):
+                self.has_painted_text = True
             data = re.sub(r"[\t\r\n\f ]+", " ", data)
             if not any(char for char, _ in self.lines[-1]):
                 data = data.lstrip(" ")
             for char in data:
                 if char != " " or not self.lines[-1] or self.lines[-1][-1][0] != " ":
-                    self.lines[-1].append((char, self.stack[-1]))
+                    self.lines[-1].append((char, current_size))
             return
         for index, part in enumerate(data.split("\n")):
             if index:
-                self.lines.append([("", self.stack[-1])])
-            self.lines[-1].extend((char, self.stack[-1]) for char in part)
+                self.lines.append([("", current_size)])
+            self.lines[-1].extend((char, current_size) for char in part)
+
+
+def _has_nonblank_label_text(characters):
+    return any(char.strip() and unicodedata.category(char) != "Cf" for char in characters)
+
+
+def _label_text_status(cell, style):
+    value = cell.get("value", "")
+    if not _label_visible(style) or not _has_nonblank_label_text(value):
+        return False
+    if cell.get("placeholders") == "1" or style.get("placeholders") == "1":
+        return None
+    if style.get("html") != "1":
+        return True
+    parser = _Text(12, html=True)
+    parser.feed(value)
+    parser.close()
+    if parser.visibility_unknown:
+        return None
+    return parser.has_painted_text
 
 
 def _text_size(value, style, width):
@@ -165,31 +242,124 @@ def _route_vertices(points):
     return vertices
 
 
-def _fewer_bends(points, obstacles):
-    """Find a simpler orthogonal candidate without moving the first/last ports."""
-    route = _route_vertices(points)
-    if len(route) < 5 or any(a[0] != b[0] and a[1] != b[1] for a, b in zip(route, route[1:])):
+def _straight_fragments(points, style, raw_style):
+    """Keep only the portions a rounded connector cannot replace with a corner."""
+    segments = list(zip(points, points[1:]))
+    if len(segments) < 2 or style.get("rounded") == "0":
+        return segments
+    inherited = "arcSize" not in style and any(part and "=" not in part for part in raw_style.split(";"))
+    try:
+        radius = math.inf if inherited else _number(style.get("arcSize", str(DEFAULT_LINE_ARC_SIZE))) / 2
+    except ValueError:
+        radius = math.inf
+    radius = radius if radius >= 0 else math.inf
+    fragments = []
+    for index, (start, end) in enumerate(segments):
+        dx, dy = _delta(start, end)
+        trim = min(radius / math.hypot(dx, dy), 0.5)
+        first = (start[0] + dx * trim, start[1] + dy * trim) if index else start
+        last = (end[0] - dx * trim, end[1] - dy * trim) if index < len(segments) - 1 else end
+        if first != last:
+            fragments.append((first, last))
+    return fragments
+
+
+def _route_box_check(points, fragments, box, edge, obstacle, problem, problems, unchecked):
+    if any(_hits(a, b, box) for a, b in fragments):
+        problems.append(problem)
+    elif any(_hits(a, b, box) for a, b in zip(points, points[1:])):
+        unchecked.append(f"{edge}: rounded bend near {obstacle} needs exported image review")
+
+
+def _rectangle_perimeter(x, y):
+    return 0 <= x <= 1 and 0 <= y <= 1 and (x in (0, 1) or y in (0, 1))
+
+
+def _arrow_marker(style, end):
+    return style.get(f"{end}Arrow", "classic" if end == "end" else "none")
+
+
+@dataclass(frozen=True)
+class DrawioPaint:
+    shape: bool | None
+    label: bool | None
+    start: bool | None = False
+    end: bool | None = False
+
+    @property
+    def hidden(self):
+        return all(part is False for part in (self.shape, self.label, self.start, self.end))
+
+
+def _paint_opacity(style, key):
+    value = style.get(key, "100").strip().removesuffix("%")
+    try:
+        return _number(value) > 0
+    except ValueError:
         return None
-    start, end = route[0], route[-1]
-    first, last = _delta(start, route[1]), _delta(route[-2], end)
-    if first[1] == 0 and last[1] == 0:
-        candidate = [start, (route[1][0], start[1]), (route[1][0], end[1]), end]
-    elif first[0] == 0 and last[0] == 0:
-        candidate = [start, (start[0], route[1][1]), (end[0], route[1][1]), end]
-    elif first[1] == 0:
-        candidate = [start, (end[0], start[1]), end]
-    else:
-        candidate = [start, (start[0], end[1]), end]
-    candidate = _route_vertices(candidate)
-    if len(candidate) >= len(route) or len(candidate) < 2:
+
+
+def _drawio_paint(cell, style):
+    label = _label_text_status(cell, style)
+    opacity = _paint_opacity(style, "opacity")
+    if opacity is False:
+        return DrawioPaint(opacity, label)
+    if cell.get("edge") != "1":
+        default = "none" if "text" in cell.get("style", "").split(";") else ""
+        if (style.get("shape", "rectangle") == "rectangle"
+                and all(style.get(key, default) == "none" for key in ("fillColor", "strokeColor"))):
+            opacity = False
+        return DrawioPaint(opacity, label)
+    stroke = _paint_opacity(style, "strokeOpacity") if style.get("strokeColor") != "none" else False
+    line = False if stroke is False else opacity if stroke is True else None
+
+    def arrow(end):
+        kind = _arrow_marker(style, end)
+        if kind in {"", "none"} or style.get("strokeColor") == "none":
+            return False
+        if line is True:
+            return True
+        if kind not in FILLED_ARROWHEADS:
+            return line if kind in DIRECTIONAL_ARROWHEADS else None
+        fill = _paint_opacity(style, "fillOpacity") if style.get(f"{end}Fill", "1") != "0" else False
+        if fill is True:
+            return opacity
+        return line if fill is False else None
+
+    return DrawioPaint(line, label, arrow("start"), arrow("end"))
+
+
+def _flow_direction(cell, style, parts):
+    markers = [side for side, _, arrow, _, _ in EDGE_ENDS
+               if _arrow_marker(style, arrow) in DIRECTIONAL_ARROWHEADS and getattr(parts, arrow) is not False]
+    if len(markers) != 1:
         return None
-    initial, final = _delta(candidate[0], candidate[1]), _delta(candidate[-2], candidate[-1])
-    if (first[0] * initial[0] + first[1] * initial[1] <= 0 or
-            last[0] * final[0] + last[1] * final[1] <= 0):
-        return None
-    if any(_hits(a, b, box) for a, b in zip(candidate, candidate[1:]) for box in obstacles):
-        return None
-    return candidate
+    if markers[0] == "source" and parts.start is True:
+        return cell.get("target"), cell.get("source")
+    if markers[0] == "target" and parts.end is True:
+        return cell.get("source"), cell.get("target")
+    return None
+
+
+def _arrow_connections(cell, style, cells, rectangles, parts):
+    for side, prefix, arrow, _, _ in EDGE_ENDS:
+        if getattr(parts, arrow) is not True:
+            continue
+        terminal = cell.get(side)
+        other = cell.get("target" if side == "source" else "source")
+        if not terminal and other in cells and cells[other].get("vertex") == "1":
+            yield "has an arrow without an attached target"
+        if terminal not in rectangles or style.get(prefix + "Perimeter") != "0" or any(
+                style.get(key, "0") != "0" for key in (prefix + "Dx", prefix + "Dy", "perimeterSpacing",
+                                                       side + "PerimeterSpacing")):
+            continue
+        try:
+            x, y = _number(style[prefix + "X"]), _number(style[prefix + "Y"])
+        except (KeyError, ValueError):
+            continue
+        if not _rectangle_perimeter(x, y):
+            position = "inside" if 0 < x < 1 and 0 < y < 1 else "outside"
+            yield f"has a fixed arrow port {position} {terminal}"
 
 
 def _route_contact(a, b, c, d):
@@ -221,7 +391,6 @@ def _route_contact(a, b, c, d):
 
 
 def _flow_route_warnings(routes, cells):
-    routes = {ident: _route_vertices(points) for ident, points in routes.items()}
     ordered = list(routes)
     for index, ident in enumerate(ordered):
         first = routes[ident]
@@ -249,11 +418,11 @@ def _flow_route_warnings(routes, cells):
                     elif contact == "edge_touch":
                         touches.update(points)
             if crosses:
-                yield f"edge_crossing: {ident} crosses {other}"
+                yield f"{DrawioWarning.EDGE_CROSSING}: {ident} crosses {other}"
             if overlaps:
-                yield f"edge_overlap: {ident} shares a route span with {other}"
+                yield f"{DrawioWarning.EDGE_OVERLAP}: {ident} shares a route span with {other}"
             if touches - joined:
-                yield f"edge_touch: {ident} touches {other} away from a shared endpoint"
+                yield f"{DrawioWarning.EDGE_TOUCH}: {ident} touches {other} away from a shared endpoint"
 
 
 @dataclass
@@ -392,25 +561,54 @@ def drawio_material(pages, *, flow_only=False, visible_only=False):
 
 def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
     cells = drawio_visible_cells(page)
-    if not any(cell.get("vertex") == "1" or cell.get("edge") == "1" for cell in cells.values()):
-        if any(cell.get("vertex") == "1" or cell.get("edge") == "1" for cell in page.cells.values()):
+    styles = {ident: _style(cell.get("style", "")) for ident, cell in cells.items()}
+    diagram_cells = {ident for ident, cell in cells.items() if cell.get("vertex") == "1" or cell.get("edge") == "1"}
+    paint = {ident: _drawio_paint(cells[ident], styles[ident]) for ident in diagram_cells}
+    # Keep cells available as terminals and parents even when they do not paint.
+    hidden = {ident for ident, parts in paint.items() if parts.hidden}
+    if not diagram_cells or (flow_layout and diagram_cells <= hidden
+                             and all(_paint_opacity(styles[ident], "opacity") is False for ident in diagram_cells)):
+        if flow_layout or any(cell.get("vertex") == "1" or cell.get("edge") == "1" for cell in page.cells.values()):
             problems.append("no visible diagram vertices or edges to export")
             return
         unchecked.append("no diagram vertices or edges to inspect")
-    vertices, labels, routes = {}, {}, {}
-    styles = {ident: _style(cell.get("style", "")) for ident, cell in cells.items()}
+    for ident, parts in paint.items():
+        if None in (parts.shape, parts.start, parts.end):
+            unchecked.append(f"{ident}: shape or arrow visibility needs exported image review")
+    vertices, labels, routes, fragments = {}, {}, {}, {}
     diamonds = {
         ident for ident, cell in cells.items()
         if flow_layout and cell.get("vertex") == "1"
         and (styles[ident].get("shape") == "rhombus" or
              ("rhombus" in cell.get("style", "").split(";") and "shape" not in styles[ident]))
     }
-    decision_branches = Counter(cell.get("source") for cell in cells.values()
-                                if cell.get("edge") == "1" and cell.get("source") in diamonds)
     children = defaultdict(list)
     for ident, cell in cells.items():
         children[cell.get("parent")].append(ident)
     geometry = {ident: cell.find("mxGeometry") for ident, cell in cells.items()}
+    flow_edges = {}
+    outgoing_targets = defaultdict(set)
+    if flow_layout:
+        connectors = []
+        for ident, cell in cells.items():
+            if cell.get("edge") != "1" or paint[ident].shape is not True or cell.get("data-diagram-role") == "lifeline":
+                continue
+            if not all(node in cells and cells[node].get("vertex") == "1"
+                       for node in (cell.get("source"), cell.get("target"))):
+                continue
+            connectors.append(ident)
+            direction = _flow_direction(cell, styles[ident], paint[ident])
+            if direction is None:
+                unchecked.append(f"{ident}: branch direction needs exported image review")
+            else:
+                flow_edges[ident] = direction
+                outgoing_targets[direction[0]].add(direction[1])
+        curved_edges = [ident for ident in connectors if _curved_route(styles[ident])]
+        if curved_edges and len(curved_edges) < len(connectors):
+            polyline = next(ident for ident in connectors if not _curved_route(styles[ident]))
+            layout_warnings.append(
+                f"{DrawioWarning.EDGE_MIXED_ROUTING}: {curved_edges[0]} uses curved routing and "
+                f"{polyline} uses straight/polyline routing")
     boxes, uncertain = {}, {}
 
     def vertex_parent(ident):
@@ -480,7 +678,7 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
 
     page_width, page_height = (_number(page.settings.get(key, "0")) for key in ("pageWidth", "pageHeight"))
     for ident, cell in cells.items():
-        if cell.get("vertex") != "1":
+        if cell.get("vertex") != "1" or ident in hidden:
             continue
         style = styles[ident]
         image = unquote(style.get("image", "")).strip().casefold()
@@ -502,12 +700,9 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
             and geometry[child].get("relative") != "1" for child in children[ident])
         if container and not (swimlane or style.get("container") == "1"):
             unchecked.append(f"{ident}: parent role is ambiguous; verify group/node bounds")
-        text_only = "text" in cell.get("style", "").split(";")
-        invisible_box = all(style.get(key, "none" if text_only else "") == "none"
-                            for key in ("fillColor", "strokeColor"))
-        if not container and not invisible_box:
+        if not container and paint[ident].shape is True:
             vertices[ident] = box
-        if cell.get("value") and _label_visible(style):
+        if paint[ident].label is not False:
             if swimlane:
                 unchecked.append(f"{ident}: swimlane header needs image review")
             else:
@@ -537,18 +732,37 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
                 gaps = [max(box[k] - candidate[k] - candidate[k + 2], candidate[k] - box[k] - box[k + 2])
                         for k in (0, 1)]
                 if min(gaps) < 0 <= max(gaps) < min_gap:
-                    layout_warnings.append(f"node_spacing: {ident} and {other} have a {max(gaps):g}-unit gap")
+                    layout_warnings.append(f"{DrawioWarning.NODE_SPACING}: {ident} and {other} have a {max(gaps):g}-unit gap")
 
     for ident, cell in cells.items():
-        if cell.get("edge") != "1":
+        if cell.get("edge") != "1" or ident in hidden:
             continue
         if cell.get("data-diagram-role") == "lifeline":
             unchecked.append(f"{ident}: sequence lifeline needs notation/image review")
             continue
         style = styles[ident]
+        line_visible = paint[ident].shape is True
         edge_geometry = geometry[ident]
         if edge_geometry is None:
             raise ValueError(f"{ident}: missing edge geometry")
+        if flow_layout:
+            layout_warnings.extend(f"{DrawioWarning.EDGE_ARROW_CONNECTION}: {ident} {connection}"
+                                   for connection in _arrow_connections(cell, style, cells, vertices, paint[ident]))
+        if ident in flow_edges:
+            source, target = flow_edges[ident]
+            if len(outgoing_targets[source]) > 1:
+                visibility = {paint[ident].label}
+                if True not in visibility:
+                    visibility.update(
+                        paint[child].label for child in children[ident]
+                        if cells[child].get("vertex") == "1" and geometry[child] is not None
+                        and geometry[child].get("relative") == "1")
+                if True not in visibility:
+                    if None in visibility:
+                        unchecked.append(f"{ident}: branch label visibility needs exported image review")
+                    else:
+                        layout_warnings.append(f"{DrawioWarning.BRANCH_LABEL}: {ident} ({source} -> {target}) has no visible edge text; "
+                                               "review branch meaning")
         if any(cell.get(side) and cell.get(side) not in cells for side in ("source", "target")):
             unchecked.append(f"{ident}: hidden terminal needs exported image review")
             continue
@@ -556,19 +770,22 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
         if parent is not None and parent.get("vertex") == "1":
             unchecked.append(f"{ident}: nested edge coordinates need image review")
             continue
+        if _curved_route(style):
+            unchecked.append(f"{ident}: curved route and endpoint arrow need exported image review")
+            continue
         if style.get("noEdgeStyle") != "1" and style.get("edgeStyle", "none") not in {"none", ""}:
             unchecked.append(f"{ident}: automatic route needs exported image review")
             continue
-        if style.get("curved") == "1" or style.get("rounded") == "1":
-            unchecked.append(f"{ident}: curved route needs exported image review")
-            continue
+        if style.get("rounded") == "1":
+            unchecked.append(f"{ident}: rounded route needs exported image review")
         if (any(style.get(key, "0") != "0" for key in (
                 "exitDx", "exitDy", "entryDx", "entryDy", "perimeterSpacing", "sourcePerimeterSpacing", "targetPerimeterSpacing")) or
                 any(cell.get(side) in cells and uncertain_geometry(cell.get(side)) for side in ("source", "target"))):
             unchecked.append(f"{ident}: offset/transformed terminal needs image review")
             continue
         endpoints = []
-        for side, prefix, key in (("source", "exit", "sourcePoint"), ("target", "entry", "targetPoint")):
+        boundary_ports = defaultdict(set)
+        for side, prefix, _, key, _ in EDGE_ENDS:
             terminal = cell.get(side)
             point = edge_geometry.find(f"mxPoint[@as='{key}']")
             if terminal in cells and all(prefix + axis in style for axis in ("X", "Y")):
@@ -576,12 +793,12 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
                 px, py = (_number(style[prefix + axis]) for axis in ("X", "Y"))
                 fixed_perimeter = ((px, py) in DIAMOND_VERTICES
                                    if terminal in diamonds else
-                                   0 <= px <= 1 and 0 <= py <= 1 and (px in (0, 1) or py in (0, 1)))
+                                   _rectangle_perimeter(px, py))
                 if style.get(prefix + "Perimeter") != "0" and not fixed_perimeter:
                     unchecked.append(f"{ident}: projected perimeter port needs image review")
                     break
-                if 2 <= decision_branches[terminal] <= 3 and (px, py) not in DIAMOND_VERTICES:
-                    layout_warnings.append(f"decision_port: {ident} meets {terminal} away from a diamond vertex")
+                if fixed_perimeter:
+                    boundary_ports[terminal].add(side)
                 endpoints.append((x + width * px, y + height * py))
             elif point is not None:
                 endpoints.append((_number(point.get("x", "0")), _number(point.get("y", "0"))))
@@ -595,26 +812,36 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
         if all(point == points[0] for point in points):
             unchecked.append(f"{ident}: zero-length route needs image review")
             continue
-        routes[ident] = points
-        axis = STRAIGHT_ROUTE_AXIS.get(cell.get("data-flow-route")) if flow_layout else None
-        if axis is not None:
-            terminals = [cell.get(side) for side in ("source", "target")]
-            centers = [rectangle(terminal) for terminal in terminals if terminal in cells]
-            if len(centers) == 2 and not math.isclose(
-                    centers[0][axis] + centers[0][axis + 2] / 2,
-                    centers[1][axis] + centers[1][axis + 2] / 2, rel_tol=0, abs_tol=1e-6):
-                layout_warnings.append(f"route_alignment: {ident} has misaligned terminal centers")
-            if len(_route_vertices(points)) != 2 or not math.isclose(
-                    points[0][axis], points[-1][axis], rel_tol=0, abs_tol=1e-6):
-                layout_warnings.append(f"edge_detour: {ident} does not follow its declared straight route")
-        if page_width > 0 and page_height > 0 and any(
-                not (0 <= x <= page_width and 0 <= y <= page_height) for x, y in points):
-            unchecked.append(f"{ident}: route outside page guides; verify exported bounds")
-        for other, box in vertices.items():
-            if other not in {cell.get("source"), cell.get("target")} and any(
-                    _hits(a, b, box) for a, b in zip(points, points[1:])):
-                problems.append(f"edge_node: {ident} intersects {other}")
-        if not cell.get("value") or not _label_visible(style):
+        route = _route_vertices(points)
+        if line_visible:
+            routes[ident] = route
+            straight = fragments[ident] = _straight_fragments(route, style, cell.get("style", ""))
+            terminals = (cell.get("source"), cell.get("target"))
+            axis = STRAIGHT_ROUTE_AXIS.get(cell.get("data-flow-route")) if flow_layout else None
+            if axis is not None:
+                centers = [rectangle(terminal) for terminal in terminals if terminal in cells]
+                if len(centers) == 2 and not math.isclose(
+                        centers[0][axis] + centers[0][axis + 2] / 2,
+                        centers[1][axis] + centers[1][axis + 2] / 2, rel_tol=0, abs_tol=1e-6):
+                    layout_warnings.append(f"{DrawioWarning.ROUTE_ALIGNMENT}: {ident} has misaligned terminal centers")
+                if len(route) != 2 or not math.isclose(
+                        points[0][axis], points[-1][axis], rel_tol=0, abs_tol=1e-6):
+                    layout_warnings.append(f"{DrawioWarning.EDGE_DETOUR}: {ident} does not follow its declared straight route")
+            if page_width > 0 and page_height > 0 and any(
+                    not (0 <= x <= page_width and 0 <= y <= page_height) for x, y in points):
+                unchecked.append(f"{ident}: route outside page guides; verify exported bounds")
+            for other, box in vertices.items():
+                if other not in terminals:
+                    _route_box_check(route, straight, box, ident, other,
+                                     f"edge_node: {ident} intersects {other}", problems, unchecked)
+                elif (flow_layout and straight and other in boundary_ports and styles[other].get("rounded", "0") == "0"):
+                    if any(side in boundary_ports[other] and getattr(paint[ident], marker) is True
+                           and straight[index][index] == route[index] and _hits(*straight[index], box)
+                           for side, _, marker, _, index in EDGE_ENDS):
+                        layout_warnings.append(f"{DrawioWarning.EDGE_ARROW_CONNECTION}: {ident} reaches {other} from inside its boundary")
+                    elif any(_hits(a, b, box) for a, b in straight):
+                        layout_warnings.append(f"{DrawioWarning.EDGE_TERMINAL_CROSSING}: {ident} crosses its connected node {other}")
+        if paint[ident].label is False:
             continue
         if (_unmeasured_label(style) or edge_geometry.get("relative") != "1" or
                 edge_geometry.find("mxPoint[@as='offset']") is not None):
@@ -626,10 +853,9 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
         if (label_x != 0 or label_y != 0) and not inline_label:
             unchecked.append(f"{ident}: noncentral edge label needs image review")
             continue
-        label_route = _route_vertices(points)
-        lengths = [math.dist(a, b) for a, b in zip(label_route, label_route[1:])]
+        lengths = [math.dist(a, b) for a, b in zip(route, route[1:])]
         remaining = sum(lengths) * (1 + label_x) / 2
-        for index, (a, b, length) in enumerate(zip(label_route, label_route[1:], lengths)):
+        for a, b, length in zip(route, route[1:], lengths):
             if remaining <= length and length:
                 center = tuple(a[i] + (b[i] - a[i]) * remaining / length for i in (0, 1))
                 width, height, unsupported = _text_size(cell.get("value"), style, float("inf"))
@@ -637,56 +863,10 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
                     unchecked.append(f"{ident}: rich HTML needs exported image review")
                 else:
                     labels[ident] = (center[0] - width / 2, center[1] - height / 2, width, height)
-                    if inline_label:
-                        dx, dy = _delta(a, b)
-                        half_span = (abs(dx) * width + abs(dy) * height) / (2 * length)
-                        start = (_number(style.get("startSize", "6")) if index == 0
-                                 and style.get("startArrow", "none") not in {"", "none"} else 0)
-                        end = (_number(style.get("endSize", "6")) if index == len(lengths) - 1
-                               and style.get("endArrow", "classic") not in {"", "none"} else 0)
-                        if min(remaining - start, length - remaining - end) - half_span < 5:
-                            layout_warnings.append(
-                                f"edge_label_clearance: {ident} needs more visible line before and after the label")
                 break
             remaining -= length
 
     if flow_layout:
-        for ident, points in routes.items():
-            source, target = cells[ident].get("source"), cells[ident].get("target")
-            if source not in cells or target not in cells:
-                continue
-            route = _route_vertices(points)
-            if len(route) == 2 and math.dist(*route) < SHORT_FLOW_EDGE:
-                layout_warnings.append(
-                    f"edge_short: {ident} has a short source-space connector; check displayed arrow and line")
-            obstacles = [box for other, box in vertices.items() if other not in {source, target}]
-            obstacles.extend(rectangle(other) for other in diamonds
-                             if other not in {source, target} and not uncertain_geometry(other))
-            obstacles.extend(box for other, box in labels.items() if other not in {ident, source, target})
-            if _fewer_bends(route, obstacles):
-                layout_warnings.append(
-                    f"edge_extra_bends: {ident} may use fewer bends; review other lines and labels")
-        # A symmetric split from a decision's single vertical/horizontal vertex
-        # can hide which branch belongs on each side; leave the final choice to review.
-        decision_routes = defaultdict(list)
-        for ident, route in routes.items():
-            source, target = cells[ident].get("source"), cells[ident].get("target")
-            if (source in diamonds and target in cells and cells[target].get("vertex") == "1"
-                    and not uncertain_geometry(target)):
-                decision_routes[source].append((route, rectangle(target)))
-        for diamond in diamonds:
-            if not 2 <= decision_branches[diamond] <= 3 or uncertain_geometry(diamond):
-                continue
-            x, y, width, height = rectangle(diamond)
-            for point, axis in (((x + width / 2, y), 0), ((x + width / 2, y + height), 0),
-                                ((x, y + height / 2), 1), ((x + width, y + height / 2), 1)):
-                offsets = []
-                for route, target_box in decision_routes[diamond]:
-                    if route[0] == point:
-                        offsets.append(target_box[axis] + target_box[axis + 2] / 2 - point[axis])
-                if any(offset < 0 for offset in offsets) and any(offset > 0 for offset in offsets):
-                    layout_warnings.append(
-                        f"decision_split: {diamond} shares one vertex for opposite branches; review branch ports")
         layout_warnings.extend(_flow_route_warnings(routes, cells))
 
     label_items = list(labels.items())
@@ -700,13 +880,14 @@ def _page(page, problems, unchecked, layout_warnings, *, flow_layout):
                 problems.append(f"label_overlap: {ident} overlaps {other}")
         for other, points in routes.items():
             edge = cells[other]
-            if ident not in {other, edge.get("source"), edge.get("target")} and any(
-                    _hits(a, b, box) for a, b in zip(points, points[1:])):
-                problems.append(f"label_edge: {ident} intersects {other}")
+            if ident not in {other, edge.get("source"), edge.get("target")}:
+                _route_box_check(points, fragments[other], box, other, ident,
+                                 f"label_edge: {ident} intersects {other}", problems, unchecked)
 
 
 def check_drawio_quality(xml, *, pages=None, flow_layout=False):
     problems, unchecked, layout_warnings = [], [], []
+    warning_codes = set()
     try:
         for page in read_drawio_pages(xml) if pages is None else pages:
             if page.unreadable:
@@ -716,6 +897,7 @@ def check_drawio_quality(xml, *, pages=None, flow_layout=False):
             _page(page, page_problems, page_unchecked, page_warnings, flow_layout=flow_layout)
             problems.extend(f"page {page.name}: {p}" for p in page_problems)
             unchecked.extend(f"page {page.name}: {p}" for p in page_unchecked)
+            warning_codes.update(warning.partition(":")[0] for warning in page_warnings)
             layout_warnings.extend(f"page {page.name}: {p}" for p in page_warnings)
     except (ET.ParseError, ValueError, KeyError, TypeError) as error:
         problems.append(f"invalid draw.io geometry: {error}")
@@ -724,4 +906,5 @@ def check_drawio_quality(xml, *, pages=None, flow_layout=False):
               "textMeasurement": "estimated", "visualReview": "required"}
     if flow_layout:
         result["layoutWarnings"] = layout_warnings
+        result["layoutWarningCodes"] = sorted(warning_codes)
     return result

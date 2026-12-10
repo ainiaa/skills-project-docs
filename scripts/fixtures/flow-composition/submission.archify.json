@@ -156,12 +156,14 @@
     {
       "id": "select-quick",
       "from": "select",
-      "to": "quick"
+      "to": "quick",
+      "label": "Quick mode"
     },
     {
       "id": "select-detailed",
       "from": "select",
-      "to": "detailed"
+      "to": "detailed",
+      "label": "Detailed mode"
     },
     {
       "id": "quick-unique",

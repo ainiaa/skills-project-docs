@@ -1,0 +1,143 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="apple-inbound-curved" name="苹果入库核对流程 · 曲线版">
+    <mxGraphModel grid="1" gridSize="10" page="1" pageScale="1" pageWidth="1120" pageHeight="1370" background="#FFFFFF" arrows="1" connect="1" guides="1" tooltips="1" fold="1">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="苹果入库核对流程" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fontSize=34;fontStyle=1;strokeColor=none;fillColor=none;spacing=4;">
+          <mxGeometry x="80" y="28" width="960" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="input" value="手上是哪类单号？" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#E7F0FA;strokeColor=#4C7094;shape=rhombus;perimeter=rhombusPerimeter;fontStyle=1;">
+          <mxGeometry x="442" y="105" width="236" height="110" as="geometry" />
+        </mxCell>
+        <mxCell id="receive" value="查业务编号 + 财务日期" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#F1F5FA;strokeColor=#91A6BC;rounded=1;arcSize=11;">
+          <mxGeometry x="90" y="296" width="280" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="transfer" value="查来源单号 + 财务日期" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#F1F5FA;strokeColor=#91A6BC;rounded=1;arcSize=11;">
+          <mxGeometry x="420" y="296" width="280" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="known-pv" value="直接打开凭证明细" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#F1F5FA;strokeColor=#91A6BC;rounded=1;arcSize=11;">
+          <mxGeometry x="750" y="296" width="280" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="list" value="商品货凭证列表&#10;选 B 仓 311，复制 PV 号" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#F1F5FA;strokeColor=#91A6BC;rounded=1;arcSize=11;">
+          <mxGeometry x="227" y="473" width="336" height="90" as="geometry" />
+        </mxCell>
+        <mxCell id="apples" value="出入库明细找到苹果&#10;应收 8 箱，核对实收与拒收" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#E9F4F2;strokeColor=#458378;rounded=1;arcSize=11;">
+          <mxGeometry x="340" y="669" width="440" height="86" as="geometry" />
+        </mxCell>
+        <mxCell id="outcome" value="实收与拒收结果？" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#E7F0FA;strokeColor=#4C7094;shape=rhombus;perimeter=rhombusPerimeter;fontStyle=1;">
+          <mxGeometry x="435" y="823" width="250" height="104" as="geometry" />
+        </mxCell>
+        <mxCell id="full" value="311 入库 96 元" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#E9F4F2;strokeColor=#458378;rounded=1;arcSize=11;">
+          <mxGeometry x="157" y="1002" width="346" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="short" value="用 311 PV 号查调入分析表&#10;找 331B，扣减 12 元" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#FFF5E6;strokeColor=#B78749;rounded=1;arcSize=11;">
+          <mxGeometry x="617" y="1002" width="346" height="106" as="geometry" />
+        </mxCell>
+        <mxCell id="ledger" value="存货台账 · 按账期、仓和商品查&#10;对台账流水号，核对净入库&#10;正常 8 箱／96 元&#10;短收 7 箱／84 元" vertex="1" parent="1" style="whiteSpace=wrap;html=0;align=center;verticalAlign=middle;fontFamily=PingFang SC;fontColor=#182C41;fontSize=21;spacing=8;strokeWidth=1.6;shadow=0;fillColor=#E9F4F2;strokeColor=#458378;rounded=1;arcSize=11;">
+          <mxGeometry x="330" y="1190" width="460" height="145" as="geometry" />
+        </mxCell>
+        <mxCell id="input-receive" value="收货单 TR-IN-01" edge="1" parent="1" source="input" target="receive" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="-0.38" as="geometry">
+            <Array as="points">
+              <mxPoint x="230" y="160" />
+            </Array>
+            <mxPoint x="-17.40" y="16.06" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="input-transfer" value="调拨号 TR-01" edge="1" parent="1" source="input" target="transfer" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.6071428571428571;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="240" />
+              <mxPoint x="590" y="266" />
+            </Array>
+            <mxPoint x="-1.63" y="-1.41" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="input-pv" value="已有 311 的 PV 号" edge="1" parent="1" source="input" target="known-pv" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="-0.38" as="geometry">
+            <Array as="points">
+              <mxPoint x="890" y="160" />
+            </Array>
+            <mxPoint x="17.40" y="16.06" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="receive-list" value="" edge="1" parent="1" source="receive" target="list" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.25;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="230" y="412" />
+              <mxPoint x="311" y="439" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="transfer-list" value="" edge="1" parent="1" source="transfer" target="list" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.75;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="560" y="412" />
+              <mxPoint x="479" y="439" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="list-apples" value="用复制的 PV 号" edge="1" parent="1" source="list" target="apples" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.26136363636363635;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="-0.26" as="geometry">
+            <Array as="points">
+              <mxPoint x="395" y="592" />
+              <mxPoint x="455" y="631" />
+            </Array>
+            <mxPoint x="9.31" y="6.01" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="known-apples" value="用现有 PV 号" edge="1" parent="1" source="known-pv" target="apples" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.7386363636363636;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="-0.01" as="geometry">
+            <Array as="points">
+              <mxPoint x="890" y="504" />
+              <mxPoint x="665" y="607" />
+            </Array>
+            <mxPoint x="-117.04" y="67.71" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="apples-outcome" value="" edge="1" parent="1" source="apples" target="outcome" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.43636363636363634;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="532" y="776" />
+              <mxPoint x="560" y="795" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="outcome-full" value="实收 8 箱" edge="1" parent="1" source="outcome" target="full" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0.29" as="geometry">
+            <Array as="points">
+              <mxPoint x="330" y="875" />
+            </Array>
+            <mxPoint x="8.70" y="13.00" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="outcome-short" value="实收 7 箱，拒收 0" edge="1" parent="1" source="outcome" target="short" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.5;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0.29" as="geometry">
+            <Array as="points">
+              <mxPoint x="790" y="875" />
+            </Array>
+            <mxPoint x="-8.70" y="13.00" as="offset" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="full-ledger" value="" edge="1" parent="1" source="full" target="ledger" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.25;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="330" y="1135" />
+              <mxPoint x="445" y="1162" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="short-ledger" value="" edge="1" parent="1" source="short" target="ledger" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;endSize=8;strokeWidth=2.2;strokeColor=#395A78;shadow=0;fontColor=#213D58;fontFamily=PingFang SC;fontSize=18;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.75;entryY=0;entryPerimeter=0;curved=1;">
+          <mxGeometry relative="1" x="0" as="geometry">
+            <Array as="points">
+              <mxPoint x="790" y="1135" />
+              <mxPoint x="675" y="1162" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

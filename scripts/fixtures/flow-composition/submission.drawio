@@ -29,7 +29,7 @@
         <mxCell id="quick-unique" value="" source="quick" target="unique" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
           <mxGeometry relative="1" as="geometry" />
         </mxCell>
-        <mxCell id="select-detailed" value="" source="select" target="detailed" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+        <mxCell id="select-detailed" value="Detailed mode" source="select" target="detailed" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.8;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="663" y="403" />
@@ -37,7 +37,7 @@
             </Array>
           </mxGeometry>
         </mxCell>
-        <mxCell id="select-quick" value="" source="select" target="quick" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.2;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
+        <mxCell id="select-quick" value="Quick mode" source="select" target="quick" parent="1" edge="1" style="noEdgeStyle=1;rounded=0;html=0;endArrow=block;endFill=1;strokeWidth=1.7;strokeColor=#526A84;fontFamily=Arial;fontSize=13;fontColor=#243D55;labelBackgroundColor=#FFFFFF;exitX=0.2;exitY=1;exitPerimeter=0;entryX=0.5;entryY=0;entryPerimeter=0;">
           <mxGeometry relative="1" as="geometry">
             <Array as="points">
               <mxPoint x="537" y="403" />

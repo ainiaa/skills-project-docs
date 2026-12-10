@@ -132,7 +132,7 @@ The [complete Chinese guide](README.zh-CN.md) retains the detailed installation,
 
 </details>
 
-Current release: [v0.13.2](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.2). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
+Current release: [v0.13.3](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.3). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
 
 Completed tasks retain controlled completion evidence. [API preflight and explicit next iterations](skills/project-docs-product/references/iterations.md) preserve the business goal and create one new execution identity. See the [Engineering handoff example](skills/project-docs-engineering/assets/examples/iteration-handoff/README.md) for frozen design/test inputs.
 

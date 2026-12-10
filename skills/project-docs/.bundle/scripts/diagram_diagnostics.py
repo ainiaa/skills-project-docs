@@ -11,13 +11,15 @@ import re
 import sys
 import uuid
 
+from drawio_quality import DrawioWarning
+
 
 IDENTIFIER = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:/-]{0,79}$')
-WARNING = re.compile(r'(?:^|:\s*)([a-z][a-z0-9_]{2,48}):')
-WARNING_CODES = {'decision_port', 'decision_split', 'edge_crossing', 'edge_detour', 'edge_extra_bends',
-                 'edge_label_clearance', 'edge_node', 'edge_overlap', 'edge_short', 'edge_touch',
-                 'label_edge', 'label_node', 'label_overlap', 'node_overlap', 'node_spacing',
-                 'route_alignment', 'text_fit'}
+WARNING = re.compile(r'^(?:page [^\r\n]+?:\s+)?([a-z][a-z0-9_]{2,48}):')
+WARNING_CODES = frozenset(DrawioWarning) | {
+    'decision_port', 'decision_split', 'edge_extra_bends', 'edge_label_clearance', 'edge_node', 'edge_short',
+    'label_edge', 'label_node', 'label_overlap', 'node_overlap', 'text_fit',
+}
 
 
 class _Tee:
@@ -93,10 +95,18 @@ def _write_log(kind, argv, exit_code, report, stderr=''):
     views = report.get('views') if isinstance(report.get('views'), dict) else {}
     quality_items = [item for item in [report.get('drawioQuality'), *[
         view.get('drawioQuality') for view in views.values() if isinstance(view, dict)]] if isinstance(item, dict)]
-    warnings = [warning for item in quality_items if isinstance(item.get('layoutWarnings'), list)
-                for warning in item['layoutWarnings']]
-    codes = sorted({match.group(1) for item in warnings if isinstance(item, str)
-                    for match in WARNING.finditer(item) if match.group(1) in WARNING_CODES})
+    codes = set()
+    for item in quality_items:
+        reported = item.get('layoutWarningCodes')
+        if isinstance(reported, list):
+            codes.update(code for code in reported if isinstance(code, str) and code in WARNING_CODES)
+            continue
+        warnings = item.get('layoutWarnings')
+        if isinstance(warnings, list):
+            for warning in warnings:
+                if isinstance(warning, str) and (match := WARNING.match(warning)) and match.group(1) in WARNING_CODES:
+                    codes.add(match.group(1))
+    codes = sorted(codes)
     items = report.get('artifacts', []) if isinstance(report.get('artifacts', []), list) else []
     for view in views.values():
         if not isinstance(view, dict) or not isinstance(view.get('artifacts'), list):

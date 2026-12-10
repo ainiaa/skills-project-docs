@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "engine": "drawio",
+  "source": {
+    "path": "apple-inbound-curved.drawio",
+    "sha256": "919b25e1684e0c90da646a53813e946e78e1576ea7f859aaf298ed63f6163f44"
+  },
+  "exports": [
+    {
+      "path": "apple-inbound-curved.png",
+      "sha256": "a03e526bcd6727511e69a111c61785dfd7d1379ed9a101cac7e8246c682c1009",
+      "format": "png",
+      "pages": [
+        "apple-inbound-curved"
+      ]
+    }
+  ]
+}

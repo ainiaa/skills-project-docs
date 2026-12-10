@@ -5,8 +5,8 @@ skinparam linetype polyline
 read --> "Data ready?" as ready
 ready -->[Yes] "Select review mode" as select
 ready -left->[No] "Wait for data" as waiting
-select --> "Quick review" as quick
-select --> "Detailed review" as detailed
+select -->[Quick mode] "Quick review" as quick
+select -->[Detailed mode] "Detailed review" as detailed
 quick --> "Unique match?" as unique
 detailed --> "Matching result?" as compare
 unique -right->[No unique match] "Hold for review" as hold

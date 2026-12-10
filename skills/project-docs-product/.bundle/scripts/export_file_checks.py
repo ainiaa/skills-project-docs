@@ -12,6 +12,23 @@ from pathlib import Path
 PDF_REFERENCE = rb"(\d+)\s+(\d+)\s+R"
 SVG_NAMESPACE = "{http://www.w3.org/2000/svg}"
 SVG_ZERO = re.compile(r"[+-]?(?:0+(?:\.0*)?|\.0+)(?:[%a-zA-Z]+)?(?:\s*!important)?")
+CSS_IMPORTANT = re.compile(r"\s*!\s*important\s*$", re.IGNORECASE)
+
+
+def inline_css(style):
+    """Resolve repeated inline declarations by priority and then source order."""
+    result, important = {}, set()
+    for declaration in style.split(";"):
+        name, _, value = declaration.partition(":")
+        name, value = name.strip().lower(), value.strip()
+        priority = CSS_IMPORTANT.search(value)
+        if priority:
+            value = value[:priority.start()].strip()
+        if name and value and (priority or name not in important):
+            result[name] = value
+            if priority:
+                important.add(name)
+    return result
 
 
 def svg_export_valid(path, *, require_namespace=False):
@@ -35,12 +52,8 @@ def svg_export_valid(path, *, require_namespace=False):
         if (node, referenced, inherited_visible) in visited or tag in nonpainting or (tag == "symbol" and not referenced):
             continue
         visited.add((node, referenced, inherited_visible))
-        style = {}
-        for declaration in node.get("style", "").split(";"):
-            key, separator, value = declaration.partition(":")
-            if separator:
-                style[key.strip()] = value.strip()
-        if (style.get("display", node.get("display")) in {"none", "none !important"}
+        style = inline_css(node.get("style", ""))
+        if (style.get("display", node.get("display")) == "none"
                 or SVG_ZERO.fullmatch(style.get("opacity", node.get("opacity", "")).strip())):
             continue
         visibility = style.get("visibility", node.get("visibility", "inherit"))
@@ -63,6 +76,68 @@ def svg_export_valid(path, *, require_namespace=False):
                     pending.append((indexed[href[1:]], True, visible))
         pending.extend((child, False, visible) for child in node)
     return False
+
+
+def drawio_svg_content(path):
+    """Recognize painted content in draw.io SVGs without resolving CSS or external resources."""
+    root = ET.parse(path).getroot()
+
+    def tag(node):
+        return node.tag.removeprefix(SVG_NAMESPACE)
+
+    # The exporter can declare adaptive foreground and background colors on the SVG root.
+    theme_rule = (r"@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{\s*#"
+                  + re.escape(root.get("id", "")) + r"\s*\{\s*(?:--ge-adaptive-(?:bg|fg):\s*[^{};]+;\s*)+\}\s*\}")
+    for sheet in root.iter(SVG_NAMESPACE + "style"):
+        css = (sheet.text or "").strip()
+        if css and not re.fullmatch(theme_rule, css):
+            return "unchecked"
+    children = [node for node in root if tag(node) not in {"defs", "title", "desc", "metadata", "style"}]
+    if children:
+        first = children[0]
+        if (tag(first) == "rect" and first.get("width") == first.get("height") == "100%"
+                and first.get("x", "0") == first.get("y", "0") == "0"
+                and first.get("stroke", "none") == "none" and not first.get("transform")):
+            children = children[1:]
+
+    def zero(value):
+        return SVG_ZERO.fullmatch(value.strip()) is not None
+
+    def inspect(node, inherited):
+        kind = tag(node)
+        if kind in {"defs", "title", "desc", "metadata", "style"}:
+            return "empty"
+        local = {**node.attrib, **inline_css(node.get("style", ""))}
+        if local.get("display") == "none" or zero(local.get("opacity", "1")):
+            return "empty"
+        if any(local.get(key, "none") != "none" for key in ("clip-path", "mask", "filter")):
+            return "unchecked"
+        attributes = {**inherited, **{k: local[k] for k in (
+            "visibility", "stroke", "fill", "stroke-opacity", "fill-opacity", "stroke-width")
+                                      if k in local and local[k] != "inherit"}}
+        if kind in {"g", "a"}:
+            states = {inspect(child, attributes) for child in node}
+            return "present" if "present" in states else "unchecked" if "unchecked" in states else "empty"
+        if kind not in {"path", "rect", "line", "circle", "ellipse", "polygon", "polyline", "text"}:
+            return "unchecked"
+        if attributes.get("visibility") in {"hidden", "collapse"}:
+            return "unchecked" if len(node) else "empty"
+        if any(local.get(key, "none") != "none" for key in ("marker-start", "marker-mid", "marker-end")):
+            return "unchecked"
+        if kind == "text" and not "".join(node.itertext()).strip():
+            return "empty"
+        if kind == "path" and not local.get("d", "").strip():
+            return "empty"
+        fill = kind != "line" and attributes.get("fill", "black") not in {"none", "transparent"}
+        stroke = attributes.get("stroke", "none") not in {"none", "transparent"}
+        if (fill and not zero(attributes.get("fill-opacity", "1"))
+                or stroke and not zero(attributes.get("stroke-opacity", "1"))
+                and not zero(attributes.get("stroke-width", "1"))):
+            return "present"
+        return "unchecked" if kind == "text" and len(node) else "empty"
+
+    states = {inspect(node, {}) for node in children}
+    return "present" if "present" in states else "unchecked" if "unchecked" in states else "empty"
 
 
 def _pdf_xref(path):

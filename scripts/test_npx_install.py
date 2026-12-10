@@ -40,6 +40,16 @@ ENTRY_SCRIPTS = {
 }
 
 
+def sources_with_curved_example(root, *paths):
+    members = [build_npx_bundles.CURVED_EXAMPLE / f"apple-inbound-curved.{suffix}"
+               for suffix in ("drawio", "png", "render.json")]
+    if root != ROOT:
+        (root / build_npx_bundles.CURVED_EXAMPLE).mkdir(parents=True, exist_ok=True)
+        for path in members:
+            shutil.copyfile(ROOT / path, root / path)
+    return [*paths, *members]
+
+
 class NpxInstallTests(unittest.TestCase):
     def test_snapshots_exclude_repository_only_material(self):
         excluded = (
@@ -463,10 +473,11 @@ class NpxInstallTests(unittest.TestCase):
             bundle.mkdir(parents=True)
             sentinel = bundle / "previous"
             sentinel.write_text("preserve")
+            paths = sources_with_curved_example(root, Path("missing"))
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
-                 patch.object(build_npx_bundles, "sources", return_value=[Path("missing")]), \
+                 patch.object(build_npx_bundles, "sources", return_value=paths), \
                  patch.object(sys, "argv", ["build_npx_bundles.py"]):
                 with self.assertRaises(FileNotFoundError):
                     build_npx_bundles.main()
@@ -508,8 +519,9 @@ class NpxInstallTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_text(), "preserve")
 
     def test_snapshot_rejects_guide_path_collision(self):
-        with patch.object(build_npx_bundles, "sources", return_value=[
-                Path("skills/project-docs/SKILL.md"), Path("skills/project-docs/GUIDE.md")]), \
+        paths = sources_with_curved_example(
+            ROOT, Path("skills/project-docs/SKILL.md"), Path("skills/project-docs/GUIDE.md"))
+        with patch.object(build_npx_bundles, "sources", return_value=paths), \
              patch.object(sys, "argv", ["build_npx_bundles.py", "--check"]):
             with self.assertRaisesRegex(ValueError, "collide"):
                 build_npx_bundles.main()
@@ -517,6 +529,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_restores_previous_bundle_when_publish_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            paths = sources_with_curved_example(root, Path("runtime"))
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -531,7 +544,7 @@ class NpxInstallTests(unittest.TestCase):
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
-                 patch.object(build_npx_bundles, "sources", return_value=[Path("runtime")]), \
+                 patch.object(build_npx_bundles, "sources", return_value=paths), \
                  patch.object(sys, "argv", ["build_npx_bundles.py"]), \
                  patch.object(Path, "rename", fail_publish):
                 with self.assertRaises(OSError):
@@ -541,6 +554,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_restores_previous_bundle_when_interrupted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            paths = sources_with_curved_example(root, Path("runtime"))
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -555,7 +569,7 @@ class NpxInstallTests(unittest.TestCase):
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
-                 patch.object(build_npx_bundles, "sources", return_value=[Path("runtime")]), \
+                 patch.object(build_npx_bundles, "sources", return_value=paths), \
                  patch.object(sys, "argv", ["build_npx_bundles.py"]), \
                  patch.object(Path, "rename", interrupt_publish):
                 with self.assertRaises(KeyboardInterrupt):
@@ -565,6 +579,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_keeps_backup_if_restore_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            paths = sources_with_curved_example(root, Path("runtime"))
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -579,7 +594,7 @@ class NpxInstallTests(unittest.TestCase):
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
-                 patch.object(build_npx_bundles, "sources", return_value=[Path("runtime")]), \
+                 patch.object(build_npx_bundles, "sources", return_value=paths), \
                  patch.object(sys, "argv", ["build_npx_bundles.py"]), \
                  patch.object(Path, "rename", fail_publish_and_restore):
                 with self.assertRaises(OSError):
@@ -611,13 +626,14 @@ class NpxInstallTests(unittest.TestCase):
     def test_bundle_check_rejects_missing_changed_and_extra_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            paths = sources_with_curved_example(root, Path("scripts/runtime.py"))
             (root / "scripts").mkdir()
             (root / "scripts/runtime.py").write_text("original")
             bundle = root / "skills/demo/.bundle"
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
-                 patch.object(build_npx_bundles, "sources", return_value=[Path("scripts/runtime.py")]), \
+                 patch.object(build_npx_bundles, "sources", return_value=paths), \
                  patch.object(sys, "argv", ["build_npx_bundles.py", "--check"]), \
                  contextlib.redirect_stdout(io.StringIO()):
                 self.assertEqual(build_npx_bundles.main(), 1)
