@@ -11,9 +11,12 @@ import time
 import unittest
 from unittest.mock import patch
 from pathlib import Path
+
 if __package__:
+    from .diagram_dependency import drawing_module, installed_runtime
     from .test_product_docs import PRD, HTML, ROOT
 else:
+    from diagram_dependency import drawing_module, installed_runtime
     from test_product_docs import PRD, HTML, ROOT
 
 
@@ -251,7 +254,7 @@ class ProductBundleTests(unittest.TestCase):
                           'target.write_text(\'<svg xmlns="http://www.w3.org/2000/svg"><text>Refund</text></svg>\')\n')
         engine.chmod(0o755)
         output = self.root / "rendered"
-        result = subprocess.run([sys.executable, str(ROOT / "scripts/render_native_diagram.py"),
+        result = subprocess.run([sys.executable, str(installed_runtime() / "render_native_diagram.py"),
                                  "--engine", "drawio", "--engine-cli", str(engine), "--input", str(source),
                                  "--output", str(output), "--export", "svg", "--render-receipt"],
                                 capture_output=True, text=True)
@@ -319,7 +322,7 @@ class ProductBundleTests(unittest.TestCase):
         include.parent.mkdir()
         include.write_text("Requester -> Approver: Refund\n")
         output = self.root / "rendered"
-        response = subprocess.run([sys.executable, str(ROOT / "scripts/render_native_diagram.py"),
+        response = subprocess.run([sys.executable, str(installed_runtime() / "render_native_diagram.py"),
             "--engine", "plantuml", "--engine-cli", executable, "--input", str(source),
             "--output", str(output), "--export", "svg", "--render-receipt"], text=True, capture_output=True)
         self.assertEqual(response.returncode, 0, response.stdout + response.stderr)
@@ -359,7 +362,7 @@ class ProductBundleTests(unittest.TestCase):
         self.assertIn("include", checked.stdout)
 
     def test_svg_checks_visible_content_in_both_deliveries(self):
-        from generate_architecture import _check_export
+        _check_export = drawing_module("export_file_checks").check_export
 
         bundle = self.diagram_bundle()
         svg = self.root / "flow.svg"
@@ -382,7 +385,7 @@ class ProductBundleTests(unittest.TestCase):
     def test_truncated_png_with_current_digest_fails_both_delivery_checks(self):
         import struct
         import zlib
-        from generate_architecture import _check_export
+        _check_export = drawing_module("export_file_checks").check_export
 
         def chunk(kind, data):
             return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
@@ -415,7 +418,7 @@ class ProductBundleTests(unittest.TestCase):
                 self.assertEqual((_check_export(path, "png") is None, self.check(bundle)["valid"]), (valid, valid))
 
     def test_jpeg_deliveries_reject_unreadable_files_with_matching_digests(self):
-        from generate_architecture import _check_export
+        _check_export = drawing_module("export_file_checks").check_export
         from test_diagram_file_fixtures import JPEG
 
         bundle = self.diagram_bundle()
@@ -427,7 +430,7 @@ class ProductBundleTests(unittest.TestCase):
                 self.assertEqual((_check_export(path, "jpg") is None, self.check(bundle)["valid"]), (valid, valid))
 
     def test_webp_and_gif_do_not_pass_on_header_alone(self):
-        from generate_architecture import _check_export
+        _check_export = drawing_module("export_file_checks").check_export
         from test_diagram_file_fixtures import GIF, WEBP
 
         bundle = self.diagram_bundle()

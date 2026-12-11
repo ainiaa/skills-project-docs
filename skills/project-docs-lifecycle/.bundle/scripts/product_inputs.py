@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from urllib.parse import quote, unquote, urlsplit
 
-from diagram_render_receipt import validate_render_binding
+from diagram_dependency import drawing_module, validate_render_binding
 from validate_product_doc import (DECLARATION, DELIVERY_ID, PROJECT_CHECK_LOCATION, ROLE_MANIFEST, approval_content,
                                   document_contract, document_header, document_header_lines, document_metadata,
                                   document_requirement_code, field, historical_confirmations, is_role_prd,
@@ -227,7 +227,6 @@ def _diagram_files(diagram):
 
 def _diagram_context(manifest, documents, root, *, legacy_scoped_diagram=False):
     """Project complete, unambiguous traces without treating page geometry as business content."""
-    from drawio_quality import drawio_material, drawio_visible_cells, read_drawio_pages
 
     visual_styles = {
         'align', 'verticalAlign', 'fontSize', 'fontFamily', 'fontColor', 'fontStyle',
@@ -261,13 +260,14 @@ def _diagram_context(manifest, documents, root, *, legacy_scoped_diagram=False):
         files = _diagram_files(diagram)
         if any(occurrences[name] != 1 for name, _ in files):
             continue
+        drawio = drawing_module("drawio_quality")
         source = files[0][0]
-        pages = read_drawio_pages(documents[str(root / source)].encode())
-        visible_cells = [page.cells if legacy_scoped_diagram else drawio_visible_cells(page) for page in pages]
+        pages = drawio.read_drawio_pages(documents[str(root / source)].encode())
+        visible_cells = [page.cells if legacy_scoped_diagram else drawio.drawio_visible_cells(page) for page in pages]
         if any(cell.get('placeholders') == '1' or (cell.get('edge') == '1' and not (
                 cell.get('source') and cell.get('target'))) for visible in visible_cells for cell in visible.values()):
             continue
-        material = drawio_material(pages, flow_only=True)
+        material = drawio.drawio_material(pages, flow_only=True)
         cells, shared = {}, []
         for page, visible in zip(pages, visible_cells):
             context = [page.id, page.name, {key: value for key, value in page.settings.items() if key not in visual_page}]

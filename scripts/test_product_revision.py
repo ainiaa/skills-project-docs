@@ -263,7 +263,8 @@ class ProductRevisionTests(unittest.TestCase):
         self.assertEqual(plan_revision(repeated, swapped)["affected_requirements"], ["FR-001"])
 
     def test_render_receipt_remains_frozen_and_available_to_offline_validation(self):
-        from diagram_render_receipt import render_receipt
+        from diagram_dependency import drawing_module
+        render_receipt = drawing_module("diagram_render_receipt").render_receipt
         from product_inputs import require_current_inputs, validate_snapshot
 
         base = self.role_snapshot("binding", flow="preview")
@@ -286,7 +287,8 @@ class ProductRevisionTests(unittest.TestCase):
             require_current_inputs(saved)
 
     def test_plantuml_include_is_frozen_and_rechecked_when_reusing_inputs(self):
-        from diagram_render_receipt import render_receipt
+        from diagram_dependency import drawing_module
+        render_receipt = drawing_module("diagram_render_receipt").render_receipt
         from product_inputs import require_current_inputs, validate_snapshot
 
         base = self.role_snapshot("includes", flow="preview")

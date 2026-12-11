@@ -6,7 +6,7 @@
 
 盘点对象是第三方 [kanfu-panda/pdlc-skills](https://github.com/kanfu-panda/pdlc-skills)，固定提交 `ef05bf20f9dc82fa5b90b9df7f11fb7d63d1d3fb`，共38个Skill，包含内部入口loop-run/settings。版权与完整MIT许可见[第三方声明](../references/third-party-notices.md)。本表描述能力去向，不代表38项真实项目自动化均已验收。
 
-主路径为Project Docs + Converge native-v1；PDLC无需安装，仅作已有项目的可选人工交接来源。Project Docs增加Engineering为第七入口，专业方法由Engineering维护；Product独占PRD与UI产品设计，Lifecycle专注协调。详见[职责归属](engineering-ownership.md)。Converge既有TDD/实现/评审/循环复用，不复制第三方执行引擎。全部入口和资源清单、原始前置信息及摘要见[机器清单](pdlc-capability-map.json)。
+主路径为Project Docs + Converge native-v1；PDLC无需安装，仅作已有项目的可选人工交接来源。专业方法由 Project Docs Engineering 维护；Product独占PRD与UI产品设计，Lifecycle专注协调。详见[职责归属](engineering-ownership.md)。Converge既有TDD/实现/评审/循环复用，不复制第三方执行引擎。全部入口和资源清单、原始前置信息及摘要见[机器清单](pdlc-capability-map.json)。
 
 “复用/原生复用”表示使用现有自有能力；“方法迁入”表示已提供可执行的模型工作指引，自动化依赖项目现有命令；“原生/宿主替代”表示保留目的并改变机制，不承诺PDLC命令/状态协议兼容。功能方法覆盖、工具集成验证、真实岗位/环境验收分开报告。
 

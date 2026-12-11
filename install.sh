@@ -2,27 +2,11 @@
 set -euo pipefail
 
 SOURCE_DIR="$(cd -P -- "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-CODEX_SKILLS_DIR="${CODEX_HOME:-${HOME}/.codex}/skills"
-CLAUDE_SKILLS_DIR="${CLAUDE_HOME:-${HOME}/.claude}/skills"
-ZCODE_SKILLS_DIR="${HOME}/.zcode/skills"
-DSH_SKILLS_DIR="${HOME}/.dsh/skills"
-if [[ "${DSH_HOME:-}" =~ [^[:space:]] ]]; then DSH_SKILLS_DIR="$DSH_HOME/skills"; fi
-case "$DSH_SKILLS_DIR" in
-  "~/"*|"~\\"*) DSH_SKILLS_DIR="$HOME/${DSH_SKILLS_DIR:2}" ;;
-esac
-GEMINI_SKILLS_DIR="${GEMINI_CLI_HOME:-${HOME}}/.gemini/skills"
-GROK_SKILLS_DIR="${GROK_HOME:-${HOME}/.grok}/skills"
-PI_SKILLS_DIR="${PI_CODING_AGENT_DIR:-${HOME}/.pi/agent}/skills"
-case "$PI_SKILLS_DIR" in
-  "~/"*) PI_SKILLS_DIR="$HOME/${PI_SKILLS_DIR#\~/}" ;;
-esac
-OPENCODE_SKILLS_DIR="${HOME}/.config/opencode/skills"
-if [[ "${XDG_CONFIG_HOME:-}" == /* ]]; then OPENCODE_SKILLS_DIR="$XDG_CONFIG_HOME/opencode/skills"; fi
 PYTHON_BIN="${UNDERSTAND_PYTHON:-python3}"
 RENDERER_HOME="${UNDERSTAND_RENDERER_HOME:-${HOME}/.local/share/understand-skills/renderers}"
-SKILL_NAMES=(project-docs project-docs-api project-docs-diagram project-docs-overview project-docs-product project-docs-lifecycle project-docs-engineering)
+SKILL_NAMES=(project-docs project-docs-api project-docs-overview project-docs-product project-docs-lifecycle project-docs-engineering)
 SOURCES=("$SOURCE_DIR/skills/project-docs" "$SOURCE_DIR/skills/project-docs-api"
-         "$SOURCE_DIR/skills/project-docs-diagram" "$SOURCE_DIR/skills/project-docs-overview"
+         "$SOURCE_DIR/skills/project-docs-overview"
          "$SOURCE_DIR/skills/project-docs-product" "$SOURCE_DIR/skills/project-docs-lifecycle"
          "$SOURCE_DIR/skills/project-docs-engineering")
 OLD_NAMES=(api-savior-docs understand-api-docs understand-api-arch understand-docs understand-arch understand-project)
@@ -50,10 +34,10 @@ HOST: codex, claude, zcode, dsh, gemini, grok, pi, opencode, both, all.
 both (default) selects Codex and Claude Code; all selects all eight hosts.
 grok targets xAI Grok Build; pi targets the pi coding agent.
 
-Default: install the unified entry and six specialist skills for Codex and Claude Code, and install all missing
+Default: install the unified entry, five specialist skills, and the official Diagram dependency for Codex and Claude Code. Install all missing
 Mermaid, PlantUML, draw.io, and Archify renderers. --engine installs/checks only
 the named renderer; --no-engines installs/checks only the skill links.
-Uninstall removes this checkout's skill links, never shared renderer programs.
+Uninstall removes this checkout's skill links. Diagram and shared renderer programs have independent installations.
 --update fast-forwards the current tracked branch, then synchronizes the skills
 and renderer minimum versions, preserving equal/newer stable versions.
 --update-deps skips the Git update. --doctor checks versions and runtime dependencies
@@ -64,28 +48,7 @@ Optional skills are not installed. --doctor checks required upstreams without wr
 EOF
 }
 
-same_install() {
-  local target="$1" source="$2" resolved
-  [[ -L "$target" ]] || return 1
-  resolved="$(cd -P -- "$target" 2>/dev/null && pwd -P)" || return 1
-  [[ "$resolved" == "$source" ]]
-}
-
-old_install() {
-  local target="$1" source="$2" link parent suffix
-  [[ -L "$target" ]] || return 1
-  link="$(readlink "$target")"
-  [[ "$link" == /* ]] || link="$(dirname "$target")/$link"
-  # Resolve existing ancestors so owned links remain removable after source loss.
-  parent="$(dirname "$link")"
-  suffix="$(basename "$link")"
-  while [[ ! -e "$parent" && ! -L "$parent" ]]; do
-    suffix="$(basename "$parent")/$suffix"
-    parent="$(dirname "$parent")"
-  done
-  parent="$(cd -P -- "$parent" 2>/dev/null && pwd -P)" || return 1
-  [[ "$parent/$suffix" == "$source" ]]
-}
+source "$SOURCE_DIR/install-arch.sh"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -119,16 +82,6 @@ if [[ "$ACTION" == uninstall && ${#ENGINES[@]} -gt 0 ]]; then
   exit 2
 fi
 
-SKILLS_DIRS=()
-if [[ "$HOST" == codex || "$HOST" == both || "$HOST" == all ]]; then SKILLS_DIRS+=("$CODEX_SKILLS_DIR"); fi
-if [[ "$HOST" == claude || "$HOST" == both || "$HOST" == all ]]; then SKILLS_DIRS+=("$CLAUDE_SKILLS_DIR"); fi
-if [[ "$HOST" == zcode || "$HOST" == all ]]; then SKILLS_DIRS+=("$ZCODE_SKILLS_DIR"); fi
-if [[ "$HOST" == dsh || "$HOST" == all ]]; then SKILLS_DIRS+=("$DSH_SKILLS_DIR"); fi
-if [[ "$HOST" == gemini || "$HOST" == all ]]; then SKILLS_DIRS+=("$GEMINI_SKILLS_DIR"); fi
-if [[ "$HOST" == grok || "$HOST" == all ]]; then SKILLS_DIRS+=("$GROK_SKILLS_DIR"); fi
-if [[ "$HOST" == pi || "$HOST" == all ]]; then SKILLS_DIRS+=("$PI_SKILLS_DIR"); fi
-if [[ "$HOST" == opencode || "$HOST" == all ]]; then SKILLS_DIRS+=("$OPENCODE_SKILLS_DIR"); fi
-
 if [[ "$ACTION" == install || "$ACTION" == update ]]; then
   if ! command -v "$PYTHON_BIN" >/dev/null 2>&1 ||
      ! "$PYTHON_BIN" -c 'import sys; sys.exit(sys.version_info < (3, 11))'; then
@@ -136,6 +89,19 @@ if [[ "$ACTION" == install || "$ACTION" == update ]]; then
     exit 1
   fi
 fi
+
+host_lookup="$SOURCE_DIR/scripts/diagram_dependency.py"
+if ! host_roots="$("$PYTHON_BIN" "$host_lookup" --host-roots "$HOST")"; then
+  [[ "$ACTION" == doctor || "$ACTION" == uninstall ]] || exit 1
+  host_roots="$(python3 "$host_lookup" --host-roots "$HOST")"
+fi
+SKILLS_DIRS=()
+HOST_NAMES=()
+while IFS=$'\t' read -r host_name skills_dir; do
+  [[ -n "$host_name" && -n "$skills_dir" ]] || exit 1
+  HOST_NAMES+=("$host_name")
+  SKILLS_DIRS+=("$skills_dir")
+done <<< "$host_roots"
 
 if [[ "$ACTION" == install ]]; then
   for source in "${SOURCES[@]}"; do
@@ -146,19 +112,19 @@ if [[ "$ACTION" == install ]]; then
   done
   if [[ ! -f "$SOURCE_DIR/VERSION" ||
         ! -f "$SOURCE_DIR/scripts/generate_api_docs.py" ||
-        ! -f "${SOURCES[3]}/assets/project-overview.md" ||
-        ! -f "${SOURCES[3]}/assets/feature-description.md" ||
-        ! -f "${SOURCES[3]}/assets/developer-guide.md" ||
-        ! -f "${SOURCES[3]}/assets/architecture-overview.md" ||
-        ! -f "${SOURCES[4]}/assets/prd-template.md" ||
-        ! -f "${SOURCES[4]}/assets/prototype.html" ||
+        ! -f "${SOURCES[2]}/assets/project-overview.md" ||
+        ! -f "${SOURCES[2]}/assets/feature-description.md" ||
+        ! -f "${SOURCES[2]}/assets/developer-guide.md" ||
+        ! -f "${SOURCES[2]}/assets/architecture-overview.md" ||
+        ! -f "${SOURCES[3]}/assets/prd-template.md" ||
+        ! -f "${SOURCES[3]}/assets/prototype.html" ||
         ! -f "$SOURCE_DIR/scripts/validate_product_doc.py" ||
         ! -f "$SOURCE_DIR/scripts/product_dependencies.py" ||
         ! -f "$SOURCE_DIR/scripts/install_product_dependencies.py" ||
         ! -f "$SOURCE_DIR/scripts/validate_project_doc.py" ||
         ! -f "$SOURCE_DIR/scripts/project_doc_context.py" ||
         ! -f "$SOURCE_DIR/scripts/project_doc_impact.py" ||
-        ! -f "$SOURCE_DIR/scripts/generate_architecture.py" ]]; then
+        ! -f "$SOURCE_DIR/scripts/install_diagram_skill.py" ]]; then
     echo "Error: incomplete skill group checkout: $SOURCE_DIR" >&2
     exit 1
   fi
@@ -251,16 +217,32 @@ for skills_dir in "${SKILLS_DIRS[@]}"; do dependency_args+=(--skill-root "$skill
 if [[ "$ACTION" == install ]]; then
   "$PYTHON_BIN" "$SOURCE_DIR/scripts/install_product_dependencies.py" --preflight "${dependency_args[@]}"
 fi
+diagram_args=(--legacy-suite "$SOURCE_DIR")
+for index in "${!SKILLS_DIRS[@]}"; do
+  if [[ "${HOST_NAMES[$index]}" == codex ]]; then
+    diagram_args+=(--skill-root "$HOME/.agents/skills")
+  else
+    diagram_args+=(--skill-root "${SKILLS_DIRS[$index]}")
+  fi
+done
+diagram_installer="$SOURCE_DIR/scripts/install_diagram_skill.py"
 renderer_status=0
-if [[ "$ACTION" != uninstall && "$NO_ENGINES" == false ]]; then
+if [[ "$ACTION" == install ]]; then
+  "$PYTHON_BIN" "$diagram_installer" "${diagram_args[@]}"
+elif [[ "$ACTION" == doctor ]]; then
+  "$PYTHON_BIN" "$diagram_installer" "${diagram_args[@]}" --check || renderer_status=1
+fi
+if [[ "$ACTION" != uninstall && "$NO_ENGINES" == false && "$renderer_status" == 0 ]]; then
+  runtimes="$("$PYTHON_BIN" "$diagram_installer" "${diagram_args[@]}" --check)"
+  diagram_runtime="${runtimes%%$'\n'*}"
   if [[ "$ACTION" == doctor ]]; then renderer_args+=(--doctor); fi
   if [[ "$UPDATE_DEPS" == true ]]; then renderer_args+=(--update); fi
   if [[ "$ACTION" == doctor ]]; then
-    "$PYTHON_BIN" "$SOURCE_DIR/scripts/install_renderers.py" "${renderer_args[@]}" || renderer_status=1
+    "$PYTHON_BIN" "$diagram_runtime/install_renderers.py" "${renderer_args[@]}" || renderer_status=1
   elif [[ ${#renderer_args[@]} -gt 0 ]]; then
-    "$PYTHON_BIN" "$SOURCE_DIR/scripts/install_renderers.py" "${renderer_args[@]}"
+    "$PYTHON_BIN" "$diagram_runtime/install_renderers.py" "${renderer_args[@]}"
   else
-    "$PYTHON_BIN" "$SOURCE_DIR/scripts/install_renderers.py"
+    "$PYTHON_BIN" "$diagram_runtime/install_renderers.py"
   fi
 fi
 

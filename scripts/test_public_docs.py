@@ -1,15 +1,10 @@
 """Public entry points must ship the example resources they link to."""
-import contextlib
 import hashlib
-import io
 import json
 import re
 import struct
-import tempfile
 import unittest
-import zlib
 from pathlib import Path
-from unittest.mock import patch
 from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,62 +12,6 @@ CHINESE_DOCS = "https://github.com/ainiaa/skills-project-docs/blob/main/README.z
 
 
 class PublicDocsTests(unittest.TestCase):
-    def test_diagram_guide_exports_with_a_receipt_and_links_both_routing_examples(self):
-        skill = ROOT / "skills/project-docs-diagram"
-        guide = (skill / "SKILL.md").read_text()
-        command = re.search(r'`([^`]+render_native_diagram\.py[^`]+--export png[^`]*)`', guide)
-        self.assertIsNotNone(command)
-        self.assertIn("--render-receipt", command.group(1))
-        native = (skill / "references/native-diagrams.md").read_text()
-        for heading in ("苹果入库全曲线示例", "对称分流示例"):
-            self.assertIn(f"](references/native-diagrams.md#{heading})", guide)
-            self.assertIn(f"### {heading}\n", native)
-        receipt = "examples/apple-inbound-curved.render.json"
-        self.assertIn(f"]({receipt})", native)
-        self.assertTrue((skill / "references" / receipt).is_file())
-
-    def test_curved_example_rejects_mismatched_source_or_preview(self):
-        if __package__:
-            from . import build_npx_bundles as builder
-            from .diagram_render_receipt import render_receipt
-        else:
-            import build_npx_bundles as builder
-            from diagram_render_receipt import render_receipt
-
-        relative = Path("skills/project-docs-diagram/references/examples")
-        with tempfile.TemporaryDirectory() as temporary:
-            workspace = Path(temporary)
-            directory = workspace / relative
-            directory.mkdir(parents=True)
-            source, preview, receipt = (directory / f"apple-inbound-curved.{suffix}"
-                                        for suffix in ("drawio", "png", "render.json"))
-            for path in (source, preview):
-                path.write_bytes((ROOT / relative / path.name).read_bytes())
-            receipt.write_text(render_receipt("drawio", source, [(preview, ["apple-inbound-curved"])]))
-            members = [path.relative_to(workspace) for path in (source, preview, receipt)]
-            text_chunk = b"tEXtReview\x00Another export"
-            preview_bytes = preview.read_bytes()
-            different_png = (preview_bytes[:-12] + struct.pack(">I", len(text_chunk) - 4) + text_chunk
-                             + struct.pack(">I", zlib.crc32(text_chunk)) + preview_bytes[-12:])
-            different_source = source.read_bytes().replace(b"TR-IN-01", b"TR-IN-02")
-            self.assertNotEqual(different_source, source.read_bytes())
-
-            with patch.object(builder, "ROOT", workspace), patch.object(builder, "NAMES", ()), \
-                    patch.object(builder, "sources", return_value=members), patch("sys.argv", ["bundles", "--check"]):
-                self.assertEqual(builder.main(), 0)
-                for path, changed, expected in ((source, different_source, "当前图源不匹配"),
-                                                (preview, different_png, "当前导出不匹配")):
-                    with self.subTest(file=path.name):
-                        original = path.read_bytes()
-                        try:
-                            path.write_bytes(changed)
-                            with contextlib.redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit) as error:
-                                builder.main()
-                            self.assertEqual(error.exception.code, 2)
-                            self.assertIn(expected, stderr.getvalue())
-                        finally:
-                            path.write_bytes(original)
-
     def test_case_insensitive_publication_job_runs_all_focused_regressions(self):
         workflow = (ROOT / ".github/workflows/product-acceptance.yml").read_text()
         job = workflow.partition("\n  case-insensitive-publication:\n")[2]
@@ -81,20 +20,17 @@ class PublicDocsTests(unittest.TestCase):
         for name in ("test_api_publication_rejects_portable_path_conflicts_before_creating_outputs",
                      "test_api_publication_keeps_a_valid_max_length_basename",
                      "test_api_publication_locks_paths_to_the_same_physical_directory_once",
-                     "test_delivery_rejects_conflicting_detail_outputs_before_running_renderer"):
+                     ):
             self.assertIn(name, job)
         self.assertIn("case-insensitive filesystem", job)
         self.assertIn("result.skipped", job)
 
-    def test_both_quick_starts_use_the_cli_version_verified_by_ci(self):
-        version = json.loads((ROOT / "package.json").read_text())["config"]["skills_cli_version"]
+    def test_quick_starts_recommend_the_dependency_aware_installer(self):
         for name, heading in (("README.md", "Quick start"), ("README.zh-CN.md", "快速开始")):
             with self.subTest(document=name):
                 quick_start = (ROOT / name).read_text().split(f"\n## {heading}\n", 1)[1].split("\n## ", 1)[0]
-                self.assertIn(f"npx skills@{version} add ainiaa/skills-project-docs", quick_start)
-                self.assertIn(f"npx skills@{version} remove ", quick_start)
-                self.assertIn(f"npx skills@{version} update ", quick_start)
-                self.assertNotRegex(quick_start, r"npx skills (?:add|remove|update)\b")
+                self.assertIn("npx github:ainiaa/skills-project-docs", quick_start)
+                self.assertNotIn("--skill '*' -g", quick_start)
 
     def test_distributed_suite_guides_do_not_publish_local_project_paths(self):
         for name in ('suite-acceptance.md', 'suite-release.md'):
@@ -107,7 +43,7 @@ class PublicDocsTests(unittest.TestCase):
     def test_skill_catalog_introductions_are_english_with_chinese_docs(self):
         self.assertRegex((ROOT / "README.zh-CN.md").read_text(), r"[\u4e00-\u9fff]")
         skills = sorted((ROOT / "skills").glob("project-docs*/SKILL.md"))
-        self.assertEqual(len(skills), 7)
+        self.assertEqual(len(skills), 6)
         for entry in skills:
             with self.subTest(skill=entry.parent.name):
                 _, metadata, body = entry.read_text().split("---", 2)
@@ -122,7 +58,7 @@ class PublicDocsTests(unittest.TestCase):
 
     def test_packaged_guides_keep_chinese_documentation_links(self):
         bundles = sorted((ROOT / "skills").glob("project-docs*/.bundle"))
-        self.assertEqual(len(bundles), 7)
+        self.assertEqual(len(bundles), 6)
         for bundle in bundles:
             guides = sorted((bundle / "skills").glob("project-docs*/GUIDE.md"))
             self.assertIn(bundle / "skills" / bundle.parent.name / "GUIDE.md", guides)

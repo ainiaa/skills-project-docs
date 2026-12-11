@@ -1,5 +1,6 @@
 """Tests for the standalone npx entry point."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -8,6 +9,8 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+
+from scripts.test_diagram_fixture import release_environment
 
 ROOT = Path(__file__).resolve().parent.parent
 CLI = ROOT / "bin/project-docs.js"
@@ -44,7 +47,7 @@ class ProjectDocsNpxTests(unittest.TestCase):
         self.bin.mkdir()
         fake = self.bin / "npx"
         fake.write_text('''#!/usr/bin/env python3
-import json, os, pathlib, sys, shutil, time, signal, subprocess
+import datetime, hashlib, json, os, pathlib, sys, shutil, time, signal, subprocess
 args = sys.argv[1:]
 def damage_lock(lock):
     if os.environ.get("DAMAGE_LOCK") == "truncated": lock.write_text('{"skills":')
@@ -58,6 +61,9 @@ agent = args[args.index("-a") + 1]
 root = pathlib.Path.home() if "-g" in args else pathlib.Path.cwd()
 target = root / (".agents/skills" if agent == "codex" else ".claude/skills")
 names = ["project-docs", "project-docs-api", "project-docs-diagram", "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering"] if args[args.index("add") + 1].startswith("/") else [args[args.index("--skill") + 1]]
+selected = args[args.index("--skill") + 1:args.index("-a")]
+if selected != ["*"]:
+    names = selected
 if os.environ.get("WAIT_PROJECT") and names[0] == "project-docs":
     if os.environ.get("IGNORE_TERM"): signal.signal(signal.SIGTERM, signal.SIG_IGN)
     pathlib.Path(os.environ["WAIT_PROJECT"]).write_text(str(os.getpid()))
@@ -110,10 +116,39 @@ for name in names:
         damage_lock(lock)
     if name == "brainstorming" and os.environ.get("SYMLINK_MARKER"):
         (skill / ".project-docs-managed.json").symlink_to(os.environ["SYMLINK_MARKER"])
+damaged = ((names[0] == "project-docs" and os.environ.get("DAMAGE_PROJECT_SUCCESS"))
+           or (names == ["domain-modeling"] and (os.environ.get("DAMAGE_DEPENDENCY_SUCCESS") or os.environ.get("INVALID"))))
+hashes = {name: hashlib.sha256((target / name / "SKILL.md").read_bytes()).hexdigest() for name in names}
+skip_lock = os.environ.get("SKIP_LOCK_WRITE") or names == [os.environ.get("SKIP_DEPENDENCY_LOCK")]
+if not damaged and not skip_lock:
+    state = os.environ.get("XDG_STATE_HOME")
+    if "-g" in args:
+        lock = pathlib.Path(state) / "skills/.skill-lock.json" if state else pathlib.Path.home() / ".agents/.skill-lock.json"
+    else:
+        lock = pathlib.Path.cwd() / "skills-lock.json"
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(lock.read_text()) if lock.exists() else {"version": 1, "skills": {}}
+    origin = args[args.index("add") + 1]
+    local = pathlib.Path(origin).is_absolute()
+    if local and "-g" not in args:
+        origin = os.path.relpath(origin, lock.parent)
+    hash_field = "skillFolderHash" if "-g" in args else "computedHash"
+    for name in names:
+        entry = {"source": origin, "sourceType": "local" if local else "github", hash_field: hashes[name]}
+        if "-g" in args and not local and os.environ.get("GITHUB_TREE_HASH"):
+            entry.update(skillFolderHash="a" * 40, updatedAt=datetime.datetime.now(datetime.timezone.utc).isoformat())
+        data["skills"][name] = entry
+    lock.write_text(json.dumps(data))
+if os.environ.get("BAD_INSTALL_RESULT"):
+    print("invalid installer report")
+elif "--json" in args:
+    print(json.dumps([{"name": name, "status": "installed", "hash": hashes[name]} for name in names]))
 ''')
         fake.chmod(0o755)
         self.env = {**os.environ, "PATH": str(self.bin) + os.pathsep + os.environ["PATH"],
-                    "HOME": str(self.root), "CALLS": str(self.root / "calls")}
+                    "HOME": str(self.root), "CODEX_HOME": str(self.root / ".codex"), "CALLS": str(self.root / "calls")}
+        self.env.pop("XDG_STATE_HOME", None)
+        self.env = release_environment(self.env)
 
     def run_cli(self, *args, env=None):
         return subprocess.run(["node", str(CLI), *args], cwd=self.root,
@@ -156,6 +191,21 @@ for name in names:
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((target / "SKILL.md").read_text(), "my own skill")
         self.assertFalse((self.root / "calls").exists())
+
+    def test_failed_global_suite_install_preserves_reused_drawing_and_lock_entry(self):
+        target = self.root / ".agents/skills/project-docs-diagram"
+        subprocess.run(["python3", str(ROOT / "scripts/install_diagram_skill.py"), "--host", "codex"],
+                       env=self.env, capture_output=True, check=True, timeout=30)
+        (target / "upstream.txt").write_text("standalone copy\n")
+        lock = self.root / ".agents/.skill-lock.json"
+        record = {"source": "ainiaa/skills-project-docs-diagram"}
+        lock.write_text(json.dumps({"version": 1, "skills": {"project-docs-diagram": record}}))
+        result = self.run_cli("--global", env={**self.env, "FAIL_PROJECT_AFTER_FIRST": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("安装失败", result.stderr)
+        self.assertEqual((target / "upstream.txt").read_text(), "standalone copy\n")
+        self.assertFalse((target / ".project-docs-managed.json").exists())
+        self.assertEqual(json.loads(lock.read_bytes())["skills"], {"project-docs-diagram": record})
 
     def test_identical_previous_project_install_can_be_adopted(self):
         target = self.root / ".agents/skills/project-docs-api"
@@ -345,13 +395,49 @@ for name in names:
         self.assertFalse((self.root / '.agents/skills/project-docs').exists())
         self.assertEqual(self.run_cli().returncode, 0)
 
+    def test_successful_child_without_a_first_install_record_cannot_commit(self):
+        result = self.run_cli(env={**self.env, "SKIP_LOCK_WRITE": "1"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("安装记录", result.stderr)
+        self.assertFalse((self.root / "skills-lock.json").exists())
+        self.assertFalse((self.root / ".agents/skills/project-docs").exists())
+
+    def test_missing_install_report_restores_managed_files_and_lock(self):
+        self.assertEqual(self.run_cli().returncode, 0)
+        lock = self.root / 'skills-lock.json'
+        before = json.loads(lock.read_bytes())
+        installed = self.root / '.agents/skills/project-docs/SKILL.md'
+        inode = installed.stat().st_ino
+        result = self.run_cli(env={**self.env, 'BAD_INSTALL_RESULT': '1'})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(installed.stat().st_ino, inode)
+        self.assertEqual(json.loads(lock.read_bytes()), before)
+
+    def test_github_global_tree_record_must_be_written_this_run(self):
+        env = {**self.env, 'GITHUB_TREE_HASH': '1'}
+        first = self.run_cli('--global', '--with-deps', env=env)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        lock = self.root / '.agents/.skill-lock.json'
+        previous = json.loads(lock.read_bytes())['skills']['domain-modeling']
+        installed = self.root / '.agents/skills/domain-modeling/SKILL.md'
+        inode = installed.stat().st_ino
+        skipped = self.run_cli('--global', '--with-deps', env={**env, 'VERSION': 'two',
+                                                                'SKIP_DEPENDENCY_LOCK': 'domain-modeling'})
+        self.assertNotEqual(skipped.returncode, 0)
+        self.assertIn('domain-modeling', skipped.stderr)
+        self.assertEqual(installed.stat().st_ino, inode)
+        self.assertEqual(json.loads(lock.read_bytes())['skills']['domain-modeling'], previous)
+
     def test_successful_child_with_invalid_or_deleted_record_cannot_commit(self):
         self.assertEqual(self.run_cli('--with-deps').returncode, 0)
         lock = self.root / 'skills-lock.json'
-        original = b'{"version":1,"skills":{"project-docs":{"source":"old"},"other":{"source":"keep"}}}\n'
+        installed = json.loads(lock.read_bytes())
+        installed['skills']['other'] = {'source': 'keep'}
         outside = self.root / 'outside-record'
         outside.write_text('untouched')
         for scope in ('project', 'dependency'):
+            original = (b'{"version":1,"skills":{"project-docs":{"source":"old"},"other":{"source":"keep"}}}\n'
+                        if scope == 'project' else json.dumps(installed).encode())
             for damage in ('truncated', 'symlink', 'deleted'):
                 with self.subTest(scope=scope, damage=damage):
                     if lock.is_symlink(): lock.unlink()
@@ -381,7 +467,9 @@ for name in names:
     def test_dependency_restore_failure_keeps_disk_lock_snapshot_for_manual_recovery(self):
         self.assertEqual(self.run_cli('--with-deps').returncode, 0)
         lock = self.root / 'skills-lock.json'
-        original = b'{"version":1,"skills":{"domain-modeling":{"source":"old"},"other":{"source":"keep"}}}\n'
+        lock_data = json.loads(lock.read_bytes())
+        lock_data['skills'].update({'domain-modeling': {'source': 'old'}, 'other': {'source': 'keep'}})
+        original = json.dumps(lock_data).encode()
         lock.write_bytes(original)
         preload = self.root / 'restore-fault.cjs'
         preload.write_text('const fs=require("node:fs");\n'
@@ -459,7 +547,8 @@ for name in names:
     def test_invalid_update_preserves_previous_dependency(self):
         self.assertEqual(self.run_cli("--with-deps").returncode, 0)
         lock = self.root / "skills-lock.json"
-        original = {"version": 1, "skills": {"domain-modeling": {"source": "before"}, "other": {"source": "keep"}}}
+        original = json.loads(lock.read_bytes())
+        original['skills'].update({'domain-modeling': {'source': 'before'}, 'other': {'source': 'keep'}})
         lock.write_text(json.dumps(original))
         target = self.root / ".agents/skills/domain-modeling"
         before = (target / "SKILL.md").read_text()
@@ -468,13 +557,19 @@ for name in names:
         self.assertEqual((target / "SKILL.md").read_text(), before)
         self.assertTrue((target / "ADR-FORMAT.md").is_file())
         self.assertTrue((target / ".project-docs-managed.json").is_file())
+        # These two dependency installs completed before domain-modeling failed.
+        for name in ("brainstorming", "grilling"):
+            installed = (self.root / ".agents/skills" / name / "SKILL.md").read_bytes()
+            self.assertIn(b"two", installed)
+            original["skills"][name]["computedHash"] = hashlib.sha256(installed).hexdigest()
         self.assertEqual(json.loads(lock.read_text()), original)
 
     def test_invalid_global_update_restores_global_lock(self):
         self.assertEqual(self.run_cli("--with-deps", "--global").returncode, 0)
         lock = self.root / ".agents/.skill-lock.json"
         lock.parent.mkdir(parents=True, exist_ok=True)
-        original = {"version": 1, "skills": {"domain-modeling": {"source": "before"}, "other": {"source": "keep"}}}
+        original = json.loads(lock.read_bytes())
+        original['skills'].update({'domain-modeling': {'source': 'before'}, 'other': {'source': 'keep'}})
         lock.write_text(json.dumps(original))
         result = self.run_cli("--with-deps", "--global", env={**self.env, "INVALID": "1"})
         self.assertNotEqual(result.returncode, 0)

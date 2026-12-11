@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from architecture_ir import build_context
+from repository_context import build_context
 
 
 def _related_graph(graph, paths, terms):

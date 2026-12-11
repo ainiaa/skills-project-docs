@@ -24,21 +24,15 @@ If this collection was previously installed for Codex with `install.sh`, run the
 bash install.sh --uninstall --host codex
 ```
 
-Install all seven Skills for Codex with Node.js and npm:
-
-```bash
-npx skills@1.7.6 add ainiaa/skills-project-docs --skill '*' -g -a codex
-```
-
-Each Skill includes its shared scripts and resources. Running them requires Python 3.11+; Product validation also requires the [Markdown parser dependency](scripts/requirements-product.txt) in that Python environment. The npx installation does not install those dependencies, the third-party Product Skills or diagram renderers. If a renderer is missing during drawing, installation is subject to user authorization and host rules. To switch to the complete installer below, first run `npx skills@1.7.6 remove -g -a codex` and select this collection's entries to avoid path conflicts. Replace `'*'` with a name to install one Skill. Use `npx skills@1.7.6 update -g <installed-skill-name>` to update selected Skills.
-
-Alternatively, run this project's GitHub installer to install the collection and the three Product Skills together:
+Install Project Docs and its official Diagram dependency for Codex:
 
 ```bash
 npx github:ainiaa/skills-project-docs --with-deps --agent codex --global
 ```
 
-Omit `--with-deps` to install only the collection, or `--global` for the current project. Use `--agent claude-code` for Claude Code. Run this same command again to update: its project Skill installation record points to the temporary npx cache, so do not rely on `skills update` for those entries. It fetches the latest dependencies from their upstream repositories. To protect existing work, it stops on existing project Skills that are modified or cannot be identified as an identical copy, and on third-party Skills managed elsewhere or modified after installation. Python 3.11+, Git, Node.js, npm and network access are required; diagram engines and Python packages are not installed by this command.
+Diagram has one installation source. The installer uses the latest formal Diagram release and reuses a current installation. Omit `--with-deps` to skip the three optional-to-install Product upstreams. Omit `--global` to install the Project Docs entries in the current project. The Codex Diagram dependency remains shared in the user scope. Use `--agent claude-code` for Claude Code. Repeat the same command to update. The installer requires Python 3.11+, Git, Node.js, npm and network access. Product validation also requires the [Markdown parser](scripts/requirements-product.txt).
+
+For an individual Project Docs Skill, advanced users can run `npx skills@1.7.6 add ainiaa/skills-project-docs --skill <name> -g -a codex`. Install Diagram independently when that Skill needs drawing or diagram validation.
 
 Installations are serialized using `~/.agents/.project-docs-install.lock`. After a forced termination, confirm no installer is running and inspect any `.project-docs-backup-*` directory beside the target Skills before removing a stale lock and retrying.
 
@@ -51,9 +45,11 @@ bash install.sh --host codex
 bash install.sh --doctor --host codex
 ```
 
-The installer links the seven Skills, reuses valid required Product dependencies and installs missing renderers. It requires Python 3.11+; renderer requirements and supported host paths are documented in the [installation guide](README.zh-CN.md#安装与升级). For Claude Code, use `--host claude` in both commands. Omitting the host selects both Codex and Claude Code. Other supported hosts: ZCode, DSH, Gemini CLI, Grok Build, pi and OpenCode.
+The installer links six Project Docs Skills, prepares the official Diagram dependency, reuses required Product dependencies and installs missing renderers. It requires Python 3.11+; renderer requirements and supported host paths are documented in the [installation guide](README.zh-CN.md#安装与升级). For Claude Code, use `--host claude` in both commands. Omitting the host selects both Codex and Claude Code. Other supported hosts: ZCode, DSH, Gemini CLI, Grok Build, pi and OpenCode.
 
 To install only the Skills and required Product dependencies, add `--no-engines` to both commands. This skips renderer installation/checks; diagrams still need a supported renderer when used. Refresh the host's Skill discovery if needed.
+
+Project Docs can be uninstalled while keeping Diagram installed. To recover an independently removed Diagram, rerun the original Project Docs installer or the official Diagram installer.
 
 In your repository, ask:
 
@@ -132,7 +128,9 @@ The [complete Chinese guide](README.zh-CN.md) retains the detailed installation,
 
 </details>
 
-Current release: [v0.13.3](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.3). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
+Project Docs installs or updates Diagram from its latest stable release. Standalone and suite installations share the same drawing entry point. [Project Docs Diagram](https://github.com/ainiaa/skills-project-docs-diagram)
+
+Current release: [v0.14.0](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.14.0). See the [changelog](CHANGELOG.md), [full documentation (Chinese)](README.zh-CN.md) and [license](LICENSE).
 
 Completed tasks retain controlled completion evidence. [API preflight and explicit next iterations](skills/project-docs-product/references/iterations.md) preserve the business goal and create one new execution identity. See the [Engineering handoff example](skills/project-docs-engineering/assets/examples/iteration-handoff/README.md) for frozen design/test inputs.
 

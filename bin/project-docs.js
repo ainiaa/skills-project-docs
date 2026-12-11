@@ -10,7 +10,7 @@ const { config: { skills_cli_version: skillsCliVersion } } = require("../package
 
 const source = path.resolve(__dirname, "..");
 const dependencies = [["brainstorming", "obra/superpowers"], ["grilling", "mattpocock/skills"], ["domain-modeling", "mattpocock/skills"]];
-const projectSkills = ["project-docs", "project-docs-api", "project-docs-diagram", "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering"];
+const projectSkills = ["project-docs", "project-docs-api", "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering"];
 const marker = ".project-docs-managed.json";
 
 let interrupted;
@@ -121,13 +121,13 @@ async function main(args) {
       if (record.source !== repo || record.fingerprint !== fingerprint(directory)) throw new Error(`已有依赖已修改或来源不符: ${directory}`);
     }
   }
-  function install(repo, name) {
+  function runInstaller(command, args, label, { timeout, forceKill = false, captureOutput = false }) {
     if (interrupted) throw new Error(`安装已中断: ${interrupted}`);
-    const options = ["--yes", "--package", `skills@${skillsCliVersion}`, "--", "skills",
-      "add", repo, "--skill", name, "-a", agent, "--copy", "-y"];
-    if (global) options.push("-g");
     return new Promise((resolve, reject) => {
-      const child = spawn("npx", options, { stdio: "inherit", detached: process.platform !== "win32" });
+      const stdio = captureOutput ? ["inherit", "pipe", "inherit"] : "inherit";
+      const child = spawn(command, args, { stdio, detached: process.platform !== "win32" });
+      let output = "";
+      child.stdout?.setEncoding("utf8").on("data", chunk => { output += chunk; });
       let forced, timedOut = false, finished = false;
       function signalChild(signal) {
         if (!child.pid) return;
@@ -140,10 +140,10 @@ async function main(args) {
       }
       function stop(signal) {
         signalChild(signal);
-        forced ||= setTimeout(() => signalChild("SIGKILL"), 1000);
+        if (forceKill) forced ||= setTimeout(() => signalChild("SIGKILL"), 1000);
       }
       cancelChild = stop;
-      const deadline = setTimeout(() => { timedOut = true; stop("SIGTERM"); }, 180000);
+      const deadline = setTimeout(() => { timedOut = true; stop("SIGTERM"); }, timeout);
       function finish(error, status, signal) {
         if (finished) return;
         finished = true;
@@ -151,15 +151,27 @@ async function main(args) {
         clearTimeout(forced);
         cancelChild = undefined;
         if (error || interrupted || timedOut || status !== 0) {
-          signalChild("SIGKILL");
-          reject(new Error(`安装失败: ${repo} (${error?.message || interrupted || (timedOut ? "timeout" : signal || status)})`));
-        } else resolve();
+          if (forceKill) signalChild("SIGKILL");
+          reject(new Error(`${label} (${error?.message || interrupted || (timedOut ? "timeout" : signal || status)})`));
+        } else resolve(output);
       }
       child.once("error", error => finish(error));
       child.once("close", (status, signal) => finish(null, status, signal));
     });
   }
-  const lockPath = global ? path.join(home, ".agents/.skill-lock.json") : path.join(process.cwd(), "skills-lock.json");
+  async function install(repo, skillNames) {
+    const options = ["--yes", "--package", `skills@${skillsCliVersion}`, "--", "skills",
+      "add", repo, "--skill", ...skillNames, "-a", agent, "--copy", "-y", "--json"];
+    if (global) options.push("-g");
+    const output = await runInstaller("npx", options, `安装失败: ${repo}`,
+                                      { timeout: 180000, forceKill: true, captureOutput: true });
+    try { return new Map(JSON.parse(output).map(result => [result.name, result])); }
+    catch { throw new Error(`Skill 安装结果不可读: ${repo}`); }
+  }
+  // Use the same active global lock as the skills CLI and the Diagram installer.
+  const stateHome = process.env.XDG_STATE_HOME;
+  const globalLock = stateHome ? path.join(stateHome, "skills/.skill-lock.json") : path.join(home, ".agents/.skill-lock.json");
+  const lockPath = global ? globalLock : path.join(process.cwd(), "skills-lock.json");
   function readLock() {
     const stat = fs.lstatSync(lockPath, { throwIfNoEntry: false });
     if (!stat) return null;
@@ -172,8 +184,34 @@ async function main(args) {
     if (before) fs.copyFileSync(lockPath, path.join(backup, "skill-lock.before.json"));
     else fs.writeFileSync(path.join(backup, "skill-lock.absent"), "absent\n", { mode: 0o600 });
   }
-  function verifyInstalledLock(before) {
-    if (!readLock() && before) throw new Error(`安装后丢失原有 Skill 安装记录: ${lockPath}`);
+  function verifyInstalledLock(repo, names, results, before) {
+    const entries = readLock()?.skills;
+    const local = path.isAbsolute(repo);
+    function matchesOrigin(recorded) {
+      if (typeof recorded !== "string" || !recorded) return false;
+      if (local) return path.resolve(path.dirname(lockPath), recorded) === repo;
+      return recorded.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "") === repo;
+    }
+    function matchesInstallation(name, record) {
+      const result = results.get(name);
+      if (result?.status !== "installed" || typeof result.hash !== "string" || !/^[a-f0-9]{64}$/.test(result.hash)) return false;
+      const recordedHash = global ? record.skillFolderHash : record.computedHash;
+      if (recordedHash === result.hash) return true;
+      // GitHub global records use a Git tree hash, or an empty value when the tree is unavailable.
+      if (global && !local && typeof recordedHash === "string" && (recordedHash === "" || /^[a-f0-9]{40}$/.test(recordedHash))) {
+        return Number.isFinite(Date.parse(record.updatedAt)) && record.updatedAt !== before?.skills?.[name]?.updatedAt;
+      }
+      return false;
+    }
+    const invalid = names.filter(name => {
+      const record = entries?.[name];
+      return record?.sourceType !== (local ? "local" : "github") || !matchesOrigin(record.source) ||
+             (record.sourceUrl !== undefined && !matchesOrigin(record.sourceUrl)) || !matchesInstallation(name, record);
+    });
+    if (invalid.length) throw new Error(`Skill 安装记录缺失或与本次安装不符: ${lockPath} (${invalid.join(", ")})`);
+    // The pinned skills CLI writes in place and can report success after a failed write.
+    try { fs.accessSync(lockPath, fs.constants.W_OK); }
+    catch (error) { throw new Error(`Skill 安装记录不可写: ${lockPath} (${error.code})`); }
   }
   function writeLock(contents, mode = 0o600) {
     const temporary = `${lockPath}.project-docs-${crypto.randomUUID()}`;
@@ -189,10 +227,15 @@ async function main(args) {
     const snapshot = path.join(backup, "skill-lock.before.json");
     let after;
     try { after = readLock(); } catch {
-      // Keep an unreadable entry for inspection; never write through a replacement symlink.
-      fs.renameSync(lockPath, path.join(backup, "skill-lock.failed"));
+      // Quarantine beside the lock. The Skill backup may be on a different filesystem.
+      let quarantined = `${lockPath}.failed-${crypto.randomUUID()}`;
+      try { fs.renameSync(lockPath, quarantined); }
+      catch (error) {
+        if (error.code !== "ENOENT") throw error;
+        quarantined = null;
+      }
       if (before) writeLock(fs.readFileSync(snapshot), fs.statSync(snapshot).mode & 0o777);
-      return true;
+      return quarantined;
     }
     if (!after) {
       if (before) writeLock(fs.readFileSync(snapshot), fs.statSync(snapshot).mode & 0o777);
@@ -205,6 +248,13 @@ async function main(args) {
     writeLock(JSON.stringify(after, null, 2) + "\n", fs.statSync(lockPath).mode & 0o777);
     return false;
   }
+  // Diagram handles cancellation within its filesystem transaction. Let it finish the rollback.
+  await runInstaller(process.env.UNDERSTAND_PYTHON || "python3", [
+    path.join(source, "scripts/install_diagram_skill.py"),
+    "--host", agent,
+    "--legacy-suite", source,
+  ], "Diagram 依赖安装失败", { timeout: 150000 });
+  await cancellationCheckpoint();
   const projectLock = readLock();
   fs.mkdirSync(skillRoot, { recursive: true });
   const projectBackup = fs.mkdtempSync(path.join(skillRoot, ".project-docs-backup-"));
@@ -220,8 +270,8 @@ async function main(args) {
       }
     }
     projectInstallStarted = true;
-    await install(source, "*");
-    verifyInstalledLock(projectLock);
+    const results = await install(source, projectSkills);
+    verifyInstalledLock(source, projectSkills, results, projectLock);
     for (const name of projectSkills) {
       const directory = path.join(skillRoot, name);
       const installed = fs.lstatSync(directory, { throwIfNoEntry: false });
@@ -238,7 +288,7 @@ async function main(args) {
       if (projectInstallStarted) for (const name of projectSkills) fs.rmSync(path.join(skillRoot, name), { recursive: true, force: true });
       for (const name of moved) fs.renameSync(path.join(projectBackup, name), path.join(skillRoot, name));
       const quarantined = projectInstallStarted && restoreLock(projectLock, projectSkills, projectBackup);
-      if (quarantined) error = new Error(`${error.message}; 异常安装记录备份: ${projectBackup}`);
+      if (quarantined) error = new Error(`${error.message}; 异常安装记录: ${quarantined}; 原记录备份: ${projectBackup}`);
       else fs.rmSync(projectBackup, { recursive: true, force: true });
     } catch (restoreError) {
       throw new Error(`${error.message}; 恢复失败: ${restoreError.message}; 原项目 Skill 备份: ${projectBackup}`);
@@ -256,8 +306,8 @@ async function main(args) {
     const hadPrevious = !!fs.lstatSync(directory, { throwIfNoEntry: false });
     if (hadPrevious) fs.renameSync(directory, previous);
     try {
-      await install(repo, name);
-      verifyInstalledLock(dependencyLock);
+      const results = await install(repo, [name]);
+      verifyInstalledLock(repo, [name], results, dependencyLock);
       const installed = fs.lstatSync(directory, { throwIfNoEntry: false });
       if (!installed?.isDirectory() || installed.isSymbolicLink()) throw new Error(`不安全的依赖安装目录: ${directory}`);
       if (!fs.existsSync(path.join(directory, "SKILL.md"))) throw new Error(`安装后缺少 ${directory}/SKILL.md`);
@@ -272,7 +322,7 @@ async function main(args) {
         fs.rmSync(directory, { recursive: true, force: true });
         if (hadPrevious) fs.renameSync(previous, directory);
         const quarantined = restoreLock(dependencyLock, [name], backup);
-        if (quarantined) error = new Error(`${error.message}; 异常安装记录备份: ${backup}`);
+        if (quarantined) error = new Error(`${error.message}; 异常安装记录: ${quarantined}; 原记录备份: ${backup}`);
         else fs.rmSync(backup, { recursive: true, force: true });
       } catch (restoreError) {
         throw new Error(`${error.message}; 恢复失败: ${restoreError.message}; 原依赖及安装记录备份: ${backup}`);

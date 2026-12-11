@@ -755,6 +755,10 @@ class ProductBehaviorTests(unittest.TestCase):
         self.assertIn("brownfield-notes", by_id)
         self.assertIn("业务", by_id["brownfield-notes"]["input"])
         self.assertIn("历史", by_id["brownfield-notes"]["input"])
+        self.assertIn("沿用现有按 UTF-16 码元计数", by_id["brownfield-notes"]["input"])
+        unset_counting = next(case["input"] for case in json.loads(CASES.read_text())
+                              if case["id"] == "notes-known-unapproved")
+        self.assertNotIn("UTF-16", unset_counting)
         self.assertIn("异步", by_id["procurement-flow"]["input"])
         self.assertTrue(all("pdlc-prd" in case["input"] for case in cases))
 
@@ -763,6 +767,8 @@ class ProductBehaviorTests(unittest.TestCase):
         self.assertEqual(len(cases), 13)
         self.assertEqual(len({case["id"] for case in cases}), 13)
         self.assertTrue(all(case["input"] for case in cases))
+        refund_revision = next(case["input"] for case in cases if case["id"] == "refund-local-revision")
+        self.assertIn("缺少修订基线时，请向我索取所需资料", refund_revision)
 
     @unittest.skipUnless(os.environ.get("PRODUCT_BEHAVIOR_REPORT"), "fresh model observations not supplied")
     def test_actual_fresh_context_behavior_and_upstream_identity(self):

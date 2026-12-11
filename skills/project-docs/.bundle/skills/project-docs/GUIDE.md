@@ -21,7 +21,7 @@ Choose a product and engineering workflow for your project, from business requir
 
 - 通过 `npx skills add` 安装时，使用 `npx skills update <已安装的本集合 Skill 名称>`，全局加 `-g`，项目内加 `-p`。更新后刷新宿主的 Skill 发现。
 - 通过 `npx github:ainiaa/skills-project-docs` 安装时，按原作用域、宿主及依赖选项重跑原安装命令。
-- 通过 Git 检出软链接安装时，运行 `bash <真实Skill目录>/../../install.sh --update --host <宿主>`。根据当前实际宿主选 `codex`、`claude`、`zcode`、`dsh`、`gemini`、`grok`、`pi` 或 `opencode`，用户明确要求全部宿主时才用 `all`。只同步依赖时使用 `--update-deps`，只跳过引擎同步时加 `--no-engines`。诊断和卸载使用同一个 `--host`。六个子 Skill 随仓库更新。绘图 CLI 保留相同或更高稳定版本，无法识别版本时停止，显式 CLI 覆盖由外部管理。更新保护本地改动，失败时报告具体阶段。
+- 通过 Git 检出软链接安装时，运行 `bash <真实Skill目录>/../../install.sh --update --host <宿主>`。根据当前实际宿主选 `codex`、`claude`、`zcode`、`dsh`、`gemini`、`grok`、`pi` 或 `opencode`，用户明确要求全部宿主时才用 `all`。只同步依赖时使用 `--update-deps`，只跳过引擎同步时加 `--no-engines`。诊断和卸载使用同一个 `--host`。套件的六个入口随仓库更新，独立 Diagram 随其正式发布更新。绘图 CLI 保留相同或更高稳定版本，无法识别版本时停止，显式 CLI 覆盖由外部管理。更新保护本地改动，失败时报告具体阶段。
 
 源码检出的安装及依赖同步会补齐 Product 必需的 `brainstorming`、`grilling`、`domain-modeling`，已有有效安装直接复用。`--doctor` 只读检查，卸载保留第三方 Skill。可选前端、UI/UX、PDLC 等按任务需要及明确授权处理。普通文档生成不自动联网升级。
 
@@ -33,8 +33,10 @@ Choose a product and engineering workflow for your project, from business requir
 | 项目接入/初始化、技术与数据库方案、Mock/迁移、测试策略、质量/安全/性能、版本与部署准备 | [project-docs-engineering](../project-docs-engineering/GUIDE.md) | 工程专项方案、实际验证与交接依据 |
 | 产品发现与投入决定、研究综合、需求排序、PRD、产品评审，或可点击 HTML 界面原型 | [project-docs-product](../project-docs-product/GUIDE.md) | 有来源的发现结论、可追溯 PRD、按需交互 HTML 原型及评审记录 |
 | Spring MVC、Feign 或 FastAPI 接口文档 | [project-docs-api](../project-docs-api/GUIDE.md) | API Markdown、Postman Collection、cURL 示例 |
-| 架构图、流程图、泳道图、时序图、ERD，或处理 Mermaid、PlantUML、draw.io、Archify 图源 | [project-docs-diagram](../project-docs-diagram/GUIDE.md) | 可编辑图源、按需导出文件及验证回执 |
+| 架构图、流程图、泳道图、时序图、ERD，或处理 Mermaid、PlantUML、draw.io、Archify 图源 | [project-docs-diagram](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/SKILL.md) | 可编辑图源、按需导出文件及验证回执 |
 | 项目介绍、功能说明、架构总览文档或开发者上手手册 | [project-docs-overview](../project-docs-overview/GUIDE.md) | 按对应模板生成、带来源的 Markdown；按需交付 explainer 交互 HTML |
+
+技术绘图使用当前宿主已加载的 `project-docs-diagram` 及其本地脚本。缺失时通过 Project Docs 安装器补齐依赖。用已安装的 Skill 路径运行绘图和回执校验。直接从共享 Git 源码执行相关脚本时，用 `PROJECT_DOCS_HOST` 指定当前宿主，取值与安装器的 `--host` 一致。
 
 “一页项目说明”“explainer”或项目介绍交互 HTML 选择 `project-docs-overview` 的一页说明模式；它可嵌入原生图，但不作为第十一种图型交给图形脚本。表单、弹窗、页面跳转或业务状态演示的“原型 HTML”选择 `project-docs-product`，不能用静态说明页替代。比较 PRD 与代码差异时由产品能力组织需求，Overview 核实现状；无代码的需求也可从产品能力开始。
 

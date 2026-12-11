@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 STANDARD = ROOT / "references/audience.md"
 SKILLS = ("project-docs", "project-docs-product", "project-docs-overview",
-          "project-docs-api", "project-docs-diagram", "project-docs-lifecycle")
+          "project-docs-api", "project-docs-lifecycle")
 
 
 class AudienceGuidanceTests(unittest.TestCase):

@@ -2,7 +2,6 @@
 """Build and check self-contained copies for the skills CLI."""
 
 import argparse
-import hashlib
 import posixpath
 import re
 import shutil
@@ -12,19 +11,18 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 
 ROOT = Path(__file__).resolve().parent.parent
-NAMES = ("project-docs", "project-docs-api", "project-docs-diagram",
+NAMES = ("project-docs", "project-docs-api",
          "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering")
 REPO_DOCS = "https://github.com/ainiaa/skills-project-docs/blob/main/"
 RUNTIME_DOCS = {
-    "ARCHITECTURE_TEMPLATE_RESEARCH.md", "DIAGRAM_STANDARD.md", "RENDERER_CAPABILITY_AUDIT.md",
     "engineering-ownership.md",
 }
 REPOSITORY_SCRIPTS = {
-    "build_npx_bundles.py", "product_behavior_eval.py", "run_lifecycle_pilot.py", "update_project_docs.py",
+    "build_npx_bundles.py", "product_behavior_eval.py", "run_lifecycle_pilot.py",
+    "install_diagram_skill.py", "install_renderers.py", "update_project_docs.py",
 }
 PRODUCT_JOURNEY = Path("skills/project-docs-product/assets/examples/access-request")
 PRODUCT_JOURNEY_FILES = {"input.md", "journey.test.mjs", "prd.md", "prototype.html", "review.md"}
-CURVED_EXAMPLE = Path("skills/project-docs-diagram/references/examples")
 REPOSITORY_GUIDES = {
     Path("skills/project-docs-lifecycle/references/validation.md"),
     Path("skills/project-docs-product/references/evaluation.md"),
@@ -37,19 +35,11 @@ def script_paths(*names):
 
 COMMON = {"LICENSE", "references/audience.md"}
 DISCOVERY = script_paths("discovery.py", "python_runtime.py", "tree_sitter_engine.py", "queries")
-IMAGE_VALIDATION = script_paths("png_validation.py", "export_file_checks.py", "diagram_render_receipt.py")
-DIAGRAM_RUNTIME = DISCOVERY | IMAGE_VALIDATION | script_paths(
-    "architecture_candidates.py", "architecture_ir.py", "architecture_landscape.py", "architecture_renderers.py",
-    "codegraph_context.py", "diagram_diagnostics.py", "diagram_profiles.py", "drawio_quality.py", "engine_paths.py", "export_archify.mjs",
-    "generate_architecture.py", "install_renderers.py", "lifecycle_record.py", "render_native_diagram.py",
-) | {"docs/DIAGRAM_STANDARD.md", "skills/project-docs-diagram/references"}
-DIAGRAM = DIAGRAM_RUNTIME | {
-    "docs/ARCHITECTURE_TEMPLATE_RESEARCH.md", "docs/RENDERER_CAPABILITY_AUDIT.md",
-    "skills/project-docs-diagram/SKILL.md",
-}
+IMAGE_VALIDATION = script_paths("png_validation.py", "export_file_checks.py", "diagram_dependency.py")
+SOURCE_CONTEXT = DISCOVERY | script_paths("repository_context.py")
 CHECKPOINT = IMAGE_VALIDATION | script_paths(
-    "lifecycle_checklist.py", "lifecycle_quality.py", "lifecycle_record.py", "lifecycle_test_runner.py",
-    "drawio_quality.py", "engine_paths.py", "product_browser.mjs", "product_bundle.py", "product_inputs.py",
+    "lifecycle_checklist.py", "lifecycle_quality.py", "lifecycle_record.py", "lifecycle_test_runner.py", "publication_files.py",
+    "engine_paths.py", "product_browser.mjs", "product_bundle.py", "product_inputs.py",
     "requirements-product.txt", "validate_product_doc.py",
 ) | {
     "skills/project-docs-lifecycle/references/checklist-catalog.json",
@@ -66,12 +56,11 @@ SPECIALISTS = {
         "ApiSaviorAstScanner.java", "api_document_ir.py", "api_document_renderers.py", "generate_api_docs.py",
         "java_spring_adapter.py", "python_fastapi_adapter.py",
     ) | {"references/api-document-ir.md", "skills/project-docs-api"},
-    "project-docs-diagram": DIAGRAM,
-    "project-docs-overview": DIAGRAM | script_paths("project_doc_context.py", "project_doc_impact.py", "validate_project_doc.py") | {
+    "project-docs-overview": SOURCE_CONTEXT | IMAGE_VALIDATION | script_paths("project_doc_context.py", "project_doc_impact.py", "validate_project_doc.py", "engine_paths.py") | {
         "docs/engineering-ownership.md", "references/third-party-notices.md", "skills/project-docs-overview",
         "skills/project-docs-product/references/pdlc.md",
     },
-    "project-docs-product": HANDOFF | DIAGRAM_RUNTIME | script_paths(
+    "project-docs-product": HANDOFF | SOURCE_CONTEXT | script_paths(
         "install_product_dependencies.py", "product_dependencies.py",
         "project_doc_context.py",
     ) | {"references/third-party-notices.md", "skills/project-docs-product"},
@@ -84,7 +73,7 @@ LIFECYCLE_FILES = {"skills/project-docs-lifecycle"}
 BUNDLE_CONTENTS = {
     **SPECIALISTS,
     "project-docs-lifecycle": LIFECYCLE_FILES.union(
-        SPECIALISTS["project-docs-product"], SPECIALISTS["project-docs-engineering"], SPECIALISTS["project-docs-diagram"],
+        SPECIALISTS["project-docs-product"], SPECIALISTS["project-docs-engineering"],
     ),
     "project-docs": LIFECYCLE_FILES.union({"skills/project-docs"}, *SPECIALISTS.values()),
 }
@@ -110,11 +99,12 @@ def runtime_source(path):
 def repository_sources():
     output = subprocess.check_output(["git", "ls-files", "-z", "--", "skills", "scripts",
                                       "references", "docs", "audits", "LICENSE"], cwd=ROOT)
-    return {Path(path) for path in output.decode().split("\0") if path and "/.bundle/" not in path}
+    return {Path(path) for path in output.decode().split("\0") if path and "/.bundle/" not in path and (ROOT / path).is_file()}
 
 
 def sources():
-    return sorted(path for path in repository_sources() | set(map(Path, IMAGE_VALIDATION)) | {Path("scripts/diagram_diagnostics.py")} if runtime_source(path))
+    candidates = repository_sources() | {Path("scripts/diagram_dependency.py"), Path("scripts/repository_context.py")}
+    return sorted(path for path in candidates if runtime_source(path))
 
 
 def bundle_sources(name, paths):
@@ -140,28 +130,6 @@ def validate_source(path):
             raise ValueError(f"symlink in source path: {current}")
 
 
-def capture_curved_example(paths):
-    if __package__:
-        from .diagram_render_receipt import validate_render_binding
-    else:
-        from diagram_render_receipt import validate_render_binding
-
-    source, preview, receipt = (CURVED_EXAMPLE / f"apple-inbound-curved.{suffix}"
-                                for suffix in ("drawio", "png", "render.json"))
-    files = {}
-    for path in (source, preview, receipt):
-        if path not in paths:
-            raise ValueError(f"示例文件须纳入快照：{path}")
-        files[path] = (ROOT / path).read_bytes()
-
-    validate_render_binding(files[receipt], {
-        "renderReceipt": {"path": receipt.as_posix()},
-        "source": {"path": source.as_posix(), "sha256": hashlib.sha256(files[source]).hexdigest()},
-        "exports": [{"path": preview.as_posix(), "sha256": hashlib.sha256(files[preview]).hexdigest()}],
-    }, drawio_source=files[source])
-    return files
-
-
 def snapshot_link(path, match, repository, selected):
     link, separator, anchor = match.group(1).partition("#")
     published = link.startswith(REPO_DOCS)
@@ -184,8 +152,8 @@ def snapshot_link(path, match, repository, selected):
     return match.group()
 
 
-def snapshot_bytes(path, repository, selected, captured=None):
-    data = captured[path] if captured is not None and path in captured else (ROOT / path).read_bytes()
+def snapshot_bytes(path, repository, selected):
+    data = (ROOT / path).read_bytes()
     if path.suffix == ".md":
         text = data.decode("utf-8")
         if snapshot_path(path) != path:
@@ -209,10 +177,6 @@ def main():
     paths = sources()
     for path in paths:
         validate_source(path)
-    try:
-        captured = capture_curved_example(paths)
-    except (OSError, ValueError) as error:
-        parser.error(f"苹果入库曲线示例：{error}")
     repository = repository_sources() if any(path.suffix == ".md" for path in paths) else set()
     failed = False
     for name in NAMES:
@@ -226,7 +190,7 @@ def main():
             links = (["."] if bundle.is_symlink() else []) + [str(p.relative_to(bundle)) for p in entries if p.is_symlink()]
             actual = {p.relative_to(bundle) for p in entries if p.is_file()}
             stale = sorted(str(path) for path in expected.keys() & actual
-                           if snapshot_bytes(expected[path], repository, selected, captured) != (bundle / path).read_bytes()
+                           if snapshot_bytes(expected[path], repository, selected) != (bundle / path).read_bytes()
                            or (ROOT / expected[path]).stat().st_mode & 0o111 != (bundle / path).stat().st_mode & 0o111)
             if actual != expected.keys() or stale or links:
                 print(f"{name}: missing={len(expected.keys() - actual)} extra={len(actual - expected.keys())} stale={stale} symlinks={links}")
@@ -239,7 +203,7 @@ def main():
                 for target_path, path in sorted(expected.items()):
                     target = staged / target_path
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    target.write_bytes(snapshot_bytes(path, repository, selected, captured))
+                    target.write_bytes(snapshot_bytes(path, repository, selected))
                     shutil.copystat(ROOT / path, target)
                 if bundle.exists():
                     bundle.rename(backup)

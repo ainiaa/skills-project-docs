@@ -25,7 +25,7 @@ Turn business questions into reviewable product requirements, PRD revisions, or 
 - 独立角色 PRD：用户要求分角色，或接收者需独立完成岗位任务时，按[共用追踪约定](references/prd-delivery.md#独立角色-prd按需)生成相关稿件和追踪基线。按[业务 PRD 规范](references/business-prd.md)或[产研 PRD 规范](references/product-engineering-prd.md)写各稿，用户给出的角色规范优先。逐角色只读本稿走查。验收交接用 Bundle 的 `--require-handoff`，可关联另行授权的工程设计。
 - 普通需求：默认用[面向读者的 PRD 模板](assets/prd-reader-template.md)交付 `prd.md`，按[写作与修订基线](references/workflow.md#写作与修订基线)确定主干。简单增量用短文。主文与追踪按[通用规范](references/reading-and-change.md#轻量需求与拆分选择)处理。HTML 阅读版复用同一主文，静态说明页使用 Overview 的 explainer。
 - 已有系统改造：先读[增量设计与业务闭环](references/brownfield-delivery.md)，按 Overview 取证核实现有页面、组件和端到端对象链；在原页面上标新增变化，集中列变更清单，复杂业务仍以场景处理为主干；仅沿本次数据及职责边界核对准备、固定、保存和使用，不把外围系统风险自动变成需求。源码是现状依据，不替业务作决策；无页面基线仍画目标任务，明确未核实的原页面边界。
-- 业务图：使用 [Diagram 原生图规范](.bundle/skills/project-docs-diagram/references/native-diagrams.md)的非源码通道，以 PRD 和业务资料为依据。
+- 业务图按 PRD 和业务资料绘制，使用当前宿主的 Diagram。直接从 Git 源码校验图元追踪或回执时，用 `PROJECT_DOCS_HOST` 指定当前宿主，取值与安装器的 `--host` 一致。[Diagram 原生图规范](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/native-diagrams.md)
 - 显式选择Converge接管已确认PRD时：读取[自有接管](references/engineering.md)，显式绑定Converge原生工作项；预检及完结后接续见[迭代交接](references/iterations.md)。明确选择第三方时才读[可选PDLC交接](references/pdlc.md)，普通PRD不自动进入研发。
 
 未指定目录时，在被分析仓库外创建本次需求交付目录。统一使用业务语言；术语表只放定义，规则、决策和未决问题放 PRD，重要 ADR 按上游条件按需创建。不要把示例或原型模拟值当作真实业务事实。

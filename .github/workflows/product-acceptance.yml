@@ -12,6 +12,8 @@ jobs:
       PRODUCT_SCREENSHOT_DIR: ${{ github.workspace }}/.product-screenshots
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
@@ -24,6 +26,10 @@ jobs:
         run: python3 -m pip install -r scripts/requirements-product.txt
       - name: Install the existing coverage test tools
         run: python3 -m pip install pytest==8.4.2 pytest-cov==7.0.0
+      - name: Install the published Diagram dependency
+        uses: ./.github/actions/install-diagram
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Reuse the existing Mermaid browser runtime
         run: |
           python3 scripts/install_renderers.py --engine mermaid
@@ -38,13 +44,15 @@ jobs:
       - name: Diagnose the headless browser before contract tests
         run: node scripts/product_browser.mjs --doctor
       - name: Verify release specialties beyond Product and Lifecycle coverage
-        run: env PYTHONPATH=scripts python3 -m unittest scripts.test_install scripts.test_update scripts.test_product_npx_installer scripts.test_native_diagrams scripts.test_archify_native_types scripts.test_generate_api_docs
+        run: env PYTHONPATH=scripts python3 -m unittest scripts.test_install scripts.test_update scripts.test_product_npx_installer scripts.test_generate_api_docs
       - name: Product contracts, frozen fixtures and installation regressions
         run: |
           python3 scripts/build_npx_bundles.py --check
           skills_cli_version="$(node -p 'require("./package.json").config.skills_cli_version')"
           npx -y "skills@$skills_cli_version" --version
-          PROJECT_DOCS_NPX_TEST=1 python3 -m unittest scripts.test_npx_install
+          npm install --global @openai/codex
+          codex --version
+          PROJECT_DOCS_NPX_TEST=1 python3 -m unittest scripts.test_npx_install scripts.test_diagram_extraction scripts.test_diagram_dependency
           python3 -m unittest discover -s scripts -p test_coverage_scope.py
           python3 -m pytest scripts/test_product_docs.py scripts/test_product_split.py scripts/test_product_dependencies.py scripts/test_product_bundle.py scripts/test_product_behavior_eval.py scripts/test_product_handoff.py scripts/test_product_evidence.py scripts/test_product_inputs.py scripts/test_product_revision.py scripts/test_product_npx_installer.py scripts/test_lifecycle_record.py scripts/test_lifecycle_relations.py scripts/test_lifecycle_quality.py scripts/test_lifecycle_handoff.py scripts/test_lifecycle_checklist.py --cov --cov-fail-under=90
           python3 -m unittest discover -s evals/product -p 'test_*.py'
@@ -104,7 +112,6 @@ jobs:
               "scripts.test_generate_api_docs.ParseEndpointsTest.test_api_publication_rejects_portable_path_conflicts_before_creating_outputs",
               "scripts.test_generate_api_docs.ParseEndpointsTest.test_api_publication_keeps_a_valid_max_length_basename",
               "scripts.test_generate_api_docs.ParseEndpointsTest.test_api_publication_locks_paths_to_the_same_physical_directory_once",
-              "scripts.test_architecture_delivery.ArchitectureDeliveryTest.test_delivery_rejects_conflicting_detail_outputs_before_running_renderer",
           ]
           suite = unittest.defaultTestLoader.loadTestsFromNames(targets)
           result = unittest.TextTestRunner(verbosity=2).run(suite)

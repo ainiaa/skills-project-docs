@@ -109,7 +109,7 @@ class ProductWorkflowTests(unittest.TestCase):
 
     def test_product_ci_renderer_home_resolves_published_installer_entry(self):
         from unittest.mock import patch
-        from install_renderers import RendererInstaller
+        from diagram_dependency import installed_runtime
         from engine_paths import find_engine
         workflow = (ROOT / '.github/workflows/product-acceptance.yml').read_text()
         with tempfile.TemporaryDirectory() as directory:
@@ -118,9 +118,17 @@ class ProductWorkflowTests(unittest.TestCase):
             runtime.chmod(0o755)
             home = re.search(r'(?m)^    +UNDERSTAND_RENDERER_HOME: (.+)$', workflow)[1]
             home = home.replace('${{ github.workspace }}', directory)
-            published = RendererInstaller(home)._publish_link('mmdc', runtime)
+            publish = """import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from install_renderers import RendererInstaller
+print(RendererInstaller(sys.argv[2])._publish_link('mmdc', Path(sys.argv[3])))
+"""
+            result = subprocess.run([sys.executable, '-I', '-B', '-c', publish, str(installed_runtime()), home, str(runtime)],
+                                    capture_output=True, text=True, timeout=20)
+            self.assertEqual(result.returncode, 0, result.stderr)
             with patch.dict('os.environ', UNDERSTAND_RENDERER_HOME=home, MERMAID_OFFICIAL_CLI=''):
-                self.assertEqual(find_engine('mermaid'), str(published))
+                self.assertEqual(find_engine('mermaid'), result.stdout.strip())
 
     def test_lightweight_authoring_has_one_contract_and_skippable_template_sections(self):
         guide = (PRODUCT / 'references/reading-and-change.md').read_text()
