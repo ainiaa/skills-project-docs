@@ -57,6 +57,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: Fetch the historical receipt fixture
+        run: git fetch --depth 1 origin refs/tags/v0.13.3:refs/tags/v0.13.3
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
