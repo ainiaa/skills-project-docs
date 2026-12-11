@@ -26,7 +26,7 @@ jobs:
         run: python3 -m pip install -r scripts/requirements-product.txt
       - name: Install the existing coverage test tools
         run: python3 -m pip install pytest==8.4.2 pytest-cov==7.0.0
-      - name: Reuse the existing Mermaid browser runtime
+      - name: Install the published Diagram dependency
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,6 +36,8 @@ jobs:
           test -n "$tag"
           git clone --depth 1 --branch "$tag" "https://github.com/$diagram_repo.git" "$RUNNER_TEMP/diagram-release"
           PROJECT_DOCS_DIAGRAM_RELEASE_REPO="$RUNNER_TEMP/diagram-release" python3 scripts/install_diagram_skill.py --host codex
+      - name: Reuse the existing Mermaid browser runtime
+        run: |
           python3 scripts/install_renderers.py --engine mermaid
           # The hosted Ubuntu runner blocks Chromium's sandbox. Scope the flag to CI.
           config="$RUNNER_TEMP/mermaid-puppeteer-product.json"
