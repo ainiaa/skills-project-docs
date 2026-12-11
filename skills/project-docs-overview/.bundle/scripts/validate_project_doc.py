@@ -8,7 +8,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from diagram_render_receipt import file_sha256, validate_render_binding
+from diagram_dependency import file_sha256, installed_runtime, validate_render_binding
 from export_file_checks import check_export
 
 
@@ -212,7 +212,7 @@ def _render_native_source(path, source=None, document=None, images=(), bound=Non
             return str(error)
     with tempfile.TemporaryDirectory() as directory:
         try:
-            command = [sys.executable, str(Path(__file__).with_name("render_native_diagram.py")),
+            command = [sys.executable, str(installed_runtime() / "render_native_diagram.py"),
                        "--engine", engine, "--input", str(path), "--output", directory, "--export", "svg"]
             if evidence is not None:
                 command.extend(("--source-repo", str(source), "--evidence", str(evidence)))
@@ -220,7 +220,7 @@ def _render_native_source(path, source=None, document=None, images=(), bound=Non
                 command,
                 capture_output=True, text=True, timeout=180,
             )
-        except (OSError, subprocess.TimeoutExpired) as error:
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             return str(error)
         if process.returncode:
             return (process.stdout + process.stderr).strip()[-500:] or "渲染器执行失败"

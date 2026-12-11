@@ -6,7 +6,7 @@ import json
 import os
 from pathlib import Path
 
-from architecture_ir import _project_changes
+from repository_context import _project_changes
 from validate_project_doc import REVISION, SOURCE_REF, WEB_REF, _outline, source_reference_path
 
 

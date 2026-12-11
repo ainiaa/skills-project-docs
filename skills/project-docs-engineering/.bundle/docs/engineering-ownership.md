@@ -33,6 +33,6 @@ Engineering 不创建独立状态或隐式触发实现；已有 Converge 工作�
 
 ## 能力与验收边界
 
-七个 Project Docs 入口共享同一维护来源，独立安装包包含本入口和直接协作所需的资料。旧 Lifecycle 工程方法路径保留跳转，不保留第二份正文。方法覆盖不等于通用生成器、迁移执行器、CI/CD 或指标连接器已实现。真实 Java 私有依赖、CI/CD、部署、指标和宿主模型路由仍需实接验收；本次不增加这些通用运行器。
+六个 Project Docs 套件入口共享同一维护来源，独立安装包包含本入口和直接协作所需的资料。绘图由独立发布的 Diagram 提供。旧 Lifecycle 工程方法路径保留跳转，不保留第二份正文。方法覆盖不等于通用生成器、迁移执行器、CI/CD 或指标连接器已实现。真实 Java 私有依赖、CI/CD、部署、指标和宿主模型路由仍需实接验收；本次不增加这些通用运行器。
 
 原生完成档案支持[写前兼容预检与显式后继迭代](../skills/project-docs-product/references/iterations.md)，旧任务不复活，下一轮沿同一业务身份建立新执行目标。Engineering资料冻结及演练见[交接示例](https://github.com/ainiaa/skills-project-docs/blob/main/skills/project-docs-engineering/assets/examples/iteration-handoff/README.md)。

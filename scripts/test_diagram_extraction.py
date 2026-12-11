@@ -1,282 +1,369 @@
-"""Compatibility of the drawing runtime consumed by Project Docs."""
+"""Historical Project Docs payloads still validate through the installed Diagram Skill."""
 
+from contextlib import contextmanager
 import hashlib
 import json
 import os
-import shutil
+from pathlib import Path
+import shlex
 import signal
+import site
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 
-if __package__:
-    from . import build_npx_bundles, sync_diagram
-    from .diagram_render_receipt import validate_render_binding
-else:
-    import build_npx_bundles
-    import sync_diagram
-    from diagram_render_receipt import validate_render_binding
+from scripts.diagram_dependency import installed_runtime, validate_render_binding
+from scripts.test_diagram_fixture import diagram_release
+from scripts.test_npx_install import NAMES, NpxInstallTests
 
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILL = ROOT / "skills/project-docs-diagram"
+NAME = "project-docs-diagram"
+EXAMPLE = "skills/project-docs-diagram/references/examples/apple-inbound-curved"
 
 
-class DiagramSyncTests(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.root = Path(temporary.name).resolve()
-        self.suite = self.root / "suite"
-        self.upstream = self.root / "upstream"
-        for repo in (self.suite, self.upstream):
-            (repo / "scripts").mkdir(parents=True)
-            self.git(repo, "init", "--quiet")
-        self.first = Path("scripts/a.py")
-        self.second = Path("scripts/b.py")
-        self.tag = "v0.1.1"
-        self.old = {self.first: b"original first\n", self.second: b"original second\n"}
-        self.new = {self.first: b"updated first\n", self.second: b"updated second\n"}
-        self.executable = set()
-        for path, value in self.old.items():
-            (self.suite / path).write_bytes(value)
-        self.previous = {"repository": sync_diagram.UPSTREAM, "tag": "v0.1.0", "commit": "a" * 40,
-                         "files": {path.as_posix(): sync_diagram.digest(data) for path, data in self.old.items()}}
-        (self.suite / sync_diagram.LOCK).write_text(json.dumps(self.previous))
-
-    def git(self, repo, *arguments):
-        result = subprocess.run(["git", "-C", str(repo), *arguments], check=True,
-                                capture_output=True, text=True, timeout=30)
-        return result.stdout.strip()
-
-    def release(self):
-        for path, value in self.new.items():
-            file = self.upstream / path
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_bytes(value)
-            if path in self.executable:
-                file.chmod(0o755)
-        (self.upstream / "VERSION").write_text(self.tag[1:] + "\n")
-        (self.upstream / "diagram-runtime.txt").write_text("".join(f"{name.as_posix()}\n" for name in self.new))
-        self.git(self.upstream, "add", "--all")
-        self.git(self.upstream, "-c", "user.name=Jeff.Liu", "-c", "user.email=fixture@localhost",
-                 "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", "Fixture release")
-        self.git(self.upstream, "tag", self.tag)
-        self.commit = self.git(self.upstream, "rev-parse", "HEAD")
-
-    def sync(self, crash=False):
-        launch = """import os, signal, sys
-from pathlib import Path
-from scripts import sync_diagram as sync
-sync.ROOT = Path(sys.argv.pop(1))
-if sys.argv.pop(1) == "crash":
-    replace = os.replace
-    def interrupt(source, destination):
-        if destination == sync.ROOT / "scripts/b.py":
-            os.kill(os.getpid(), signal.SIGKILL)
-        return replace(source, destination)
-    sync.os.replace = interrupt
-sync.main()
-"""
-        env = {**os.environ, "GIT_CONFIG_COUNT": "1",
-               "GIT_CONFIG_KEY_0": f"url.{self.upstream.as_uri()}.insteadOf",
-               "GIT_CONFIG_VALUE_0": sync_diagram.UPSTREAM}
-        return subprocess.run([sys.executable, "-c", launch, str(self.suite), "crash" if crash else "normal",
-                               "--update", self.tag, "--commit", self.commit],
-                              cwd=ROOT, env=env, capture_output=True, text=True, timeout=45)
-
-    def assert_updated(self):
-        lock = json.loads((self.suite / sync_diagram.LOCK).read_bytes())
-        self.assertEqual((lock["tag"], lock["commit"]), (self.tag, self.commit))
-        self.assertEqual(lock["files"], {path.as_posix(): sync_diagram.digest(data) for path, data in self.new.items()})
-        sync_diagram.check(self.suite, lock)
-
-    @unittest.skipUnless(os.name == "posix", "test delivers SIGKILL to the isolated sync process")
-    def test_retry_recovers_interrupted_sync(self):
-        self.release()
-        interrupted = self.sync(crash=True)
-        self.assertEqual(interrupted.returncode, -signal.SIGKILL, interrupted.stderr)
-        result = self.sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_updated()
-
-    @unittest.skipUnless(os.name == "posix", "test delivers SIGKILL to the isolated sync process")
-    def test_recovery_preserves_edits_made_after_interruption(self):
-        self.release()
-        interrupted = self.sync(crash=True)
-        self.assertEqual(interrupted.returncode, -signal.SIGKILL, interrupted.stderr)
-        (self.suite / self.first).write_bytes(b"user edit after interruption\n")
-        result = self.sync()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("recovery", result.stderr.lower())
-        self.assertEqual((self.suite / self.first).read_bytes(), b"user edit after interruption\n")
-        self.assertEqual((self.suite / self.second).read_bytes(), self.old[self.second])
-
-    def test_upstream_can_add_a_runtime_file(self):
-        helper = Path("scripts/diagram_layout_defaults.py")
-        query = Path("scripts/queries/rust/tags.scm")
-        self.new[helper] = b"DEFAULT_GAP = 24\n"
-        self.new[query] = b"; Rust runtime query\n"
-        self.executable.add(helper)
-        self.release()
-        result = self.sync()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assert_updated()
-        if os.name == "posix":
-            self.assertEqual((self.suite / helper).stat().st_mode & 0o111, 0o111)
-        with patch.object(build_npx_bundles, "ROOT", self.suite):
-            paths = build_npx_bundles.sources()
-            for name in ("project-docs", "project-docs-diagram", "project-docs-overview",
-                         "project-docs-product", "project-docs-lifecycle"):
-                selected = build_npx_bundles.bundle_sources(name, paths)
-                self.assertIn(helper, selected)
-                self.assertIn(query, selected)
-            self.assertNotIn(helper, build_npx_bundles.bundle_sources("project-docs-api", paths))
-
-    def test_upstream_addition_cannot_overwrite_suite_file(self):
-        path = Path("scripts/suite_only.py")
-        (self.suite / path).write_bytes(b"suite-owned source\n")
-        self.new[path] = b"upstream source\n"
-        self.release()
-        result = self.sync()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("suite_only.py", result.stderr)
-        self.assertEqual((self.suite / path).read_bytes(), b"suite-owned source\n")
-        sync_diagram.check(self.suite, self.previous)
+def historical(suffix):
+    return subprocess.check_output(["git", "-C", str(ROOT), "show", f"v0.13.3:{EXAMPLE}.{suffix}"], timeout=30)
 
 
 class DiagramExtractionTests(unittest.TestCase):
-    def test_suite_drawing_sources_match_pinned_release(self):
-        command = [sys.executable, str(ROOT / "scripts/sync_diagram.py"), "--check"]
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run(command, cwd=directory, capture_output=True, text=True, timeout=30)
-        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+    def test_v0133_example_receipt_still_binds_source_and_preview(self):
+        source, preview, receipt = (historical(suffix) for suffix in ("drawio", "png", "render.json"))
+        fixture = {"renderReceipt": {"path": "apple-inbound-curved.render.json"},
+                   "source": {"path": "apple-inbound-curved.drawio", "sha256": hashlib.sha256(source).hexdigest()},
+                   "exports": [{"path": "apple-inbound-curved.png", "sha256": hashlib.sha256(preview).hexdigest()}]}
+        self.assertEqual(validate_render_binding(receipt, fixture, drawio_source=source), {})
+        with self.assertRaises(ValueError):
+            validate_render_binding(receipt, fixture, drawio_source=source + b" ")
 
-    def test_pinned_release_detects_missing_and_modified_sources(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory).resolve()
-            path = root / "scripts/render_native_diagram.py"
-            path.parent.mkdir()
-            source = b"upstream drawing code\n"
-            lock = {"repository": sync_diagram.UPSTREAM, "tag": "v0.1.0", "commit": "a" * 40,
-                    "files": {"scripts/render_native_diagram.py": hashlib.sha256(source).hexdigest()}}
-            path.write_bytes(source)
-            sync_diagram.check(root, lock)
-            path.write_bytes(b"local edits")
-            with self.assertRaisesRegex(ValueError, "changed upstream drawing file"):
-                sync_diagram.check(root, lock)
-            path.unlink()
-            with self.assertRaisesRegex(ValueError, "missing or changed"):
-                sync_diagram.check(root, lock)
-
-    def test_interrupted_dependency_file_replacement_restores_old_source(self):
+    def test_release_changes_keep_real_product_trace_working(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            stage = root / sync_diagram.TRANSACTION
-            (root / "scripts").mkdir()
-            first, second = Path("scripts/one.py"), Path("scripts/two.py")
-            (root / first).write_bytes(b"old one")
-            (root / second).write_bytes(b"old two")
-            replace = os.replace
+            release = diagram_release(root / "release", source=installed_runtime().parents[1])
+            env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
+                   "PROJECT_DOCS_DIAGRAM_RELEASE_REPO": str(release),
+                   "PYTHONPATH": os.pathsep.join((str(ROOT / "scripts"), site.getusersitepackages()))}
+            env.pop("PROJECT_DOCS_DIAGRAM_ROOT", None)
+            env.pop("PROJECT_DOCS_HOST", None)
+            install = [sys.executable, "-B", str(ROOT / "scripts/install_diagram_skill.py")]
 
-            def fail_second(source, destination):
-                if destination == root / second:
-                    raise OSError("simulated disk failure")
-                return replace(source, destination)
+            def run(argv, cwd=root):
+                return subprocess.run(argv, env=env, cwd=cwd, capture_output=True, text=True, timeout=60)
 
-            with patch.object(sync_diagram.os, "replace", side_effect=fail_second):
-                with self.assertRaisesRegex(OSError, "simulated disk failure"):
-                    sync_diagram.replace_files(root, stage, {first: b"new one", second: b"new two"})
-            self.assertEqual((root / first).read_bytes(), b"old one")
-            self.assertEqual((root / second).read_bytes(), b"old two")
+            def publish(number):
+                (release / "VERSION").write_text(number + "\n")
+                for args in (["add", "-A"], ["-c", "user.name=Jeff.Liu", "-c", "user.email=fixture@example.invalid",
+                               "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", number],
+                             ["tag", "v" + number]):
+                    git = run(["git", "-C", str(release), *args])
+                    self.assertEqual(git.returncode, 0, git.stderr)
 
-    def test_failed_rollback_keeps_journal_for_a_later_retry(self):
+            first = run(install)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            trace = [sys.executable, "-B", "-m", "unittest", "-q",
+                     "scripts.test_product_bundle.ProductBundleTests.test_drawio_trace_requires_every_node_branch_and_current_prd_quote"]
+            original_trace = run(trace, ROOT)
+            self.assertEqual(original_trace.returncode, 0, original_trace.stderr)
+            reader = release / "skills" / NAME / ".bundle/scripts/drawio_quality.py"
+            signature = "*, flow_only=False, visible_only=False):"
+            contents = reader.read_text()
+            self.assertIn(signature, contents)
+            reader.write_text(contents.replace(signature, "*, visible_only=False):\n    flow_only = False", 1))
+            publish("0.1.1")
+            rejected = run(install)
+            self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+            self.assertIn("flow_only", rejected.stderr)
+            still_valid = run(trace, ROOT)
+            self.assertEqual(still_valid.returncode, 0, still_valid.stderr)
+
+            helper = reader.with_name("export_file_checks.py")
+            helper.write_text(helper.read_text() + "\ndiagram_inline_css = inline_css\n")
+            reader.write_text(contents.replace("import inline_css", "import diagram_inline_css as inline_css"))
+            publish("0.1.2")
+            upgraded = run(install)
+            self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+            self.assertIn("0.1.2", upgraded.stdout)
+            private_helper = run(trace, ROOT)
+            self.assertEqual(private_helper.returncode, 0, private_helper.stderr)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_v0133_suite_migrates_its_drawing_entry_to_the_official_install(self):
+        for scope in ("project", "linked-workspace", "global"):
+            with self.subTest(scope=scope):
+                self.assert_v0133_diagram_migration(scope)
+
+    @contextmanager
+    def legacy_install(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            stage = root / sync_diagram.TRANSACTION
-            (root / "scripts").mkdir()
-            first, second = Path("scripts/one.py"), Path("scripts/two.py")
-            originals = {first: b"old one", second: b"old two"}
-            for path, content in originals.items():
-                (root / path).write_bytes(content)
-            replace = os.replace
-
-            def fail_publish_and_recovery(source, destination):
-                if destination == root / second or source.name.startswith("restore-"):
-                    raise OSError("simulated disk failure")
-                return replace(source, destination)
-
-            with patch.object(sync_diagram.os, "replace", side_effect=fail_publish_and_recovery):
-                with self.assertRaisesRegex(ValueError, "recovery needs attention"):
-                    sync_diagram.replace_files(root, stage, {first: b"new one", second: b"new two"})
-            self.assertTrue((stage / "journal.json").is_file())
-            self.assertEqual((root / first).read_bytes(), b"new one")
-            sync_diagram.recover_files(root, stage)
-            self.assertFalse(stage.exists())
-            for path, content in originals.items():
-                self.assertEqual((root / path).read_bytes(), content)
-
-    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI upgrade test")
-    def test_v0133_suite_upgrade_keeps_one_drawing_entry_and_its_receipt(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
             old = root / "old"
             subprocess.run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(ROOT), str(old)],
                            check=True, capture_output=True, timeout=60)
-            subprocess.run(["git", "checkout", "--quiet", "--detach", "v0.13.3"],
-                           cwd=old, check=True, capture_output=True, timeout=60)
+            subprocess.run(["git", "-C", str(old), "checkout", "--quiet", "--detach", "v0.13.3"],
+                           check=True, capture_output=True, timeout=60)
             project = root / "project"
             project.mkdir()
-            env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
+            codex = root / "codex"
+            codex.mkdir()
+            runtime = installed_runtime()
+            repository = diagram_release(root / "release", source=runtime.parents[1])
+            env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(codex),
+                   "PROJECT_DOCS_DIAGRAM_RELEASE_REPO": str(repository),
                    "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
                    "DO_NOT_TRACK": "1", "npm_config_cache": str(Path.home() / ".npm")}
-            installed = project / ".agents/skills"
-            previous_example = old / "skills/project-docs-diagram/references/examples/apple-inbound-curved.render.json"
-            receipt_bytes = previous_example.read_bytes()
-            for checkout in (old, ROOT):
-                result = subprocess.run(["node", str(checkout / "bin/project-docs.js"), "--agent", "codex"],
-                                        cwd=project, env=env, text=True, capture_output=True, timeout=120)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                entries = [path for path in installed.rglob("SKILL.md") if path.parent.name == "project-docs-diagram"]
-                self.assertEqual(entries, [installed / "project-docs-diagram/SKILL.md"])
-                actual = entries[0].parent / "references/examples" / previous_example.name
-                self.assertEqual(actual.read_bytes(), receipt_bytes)
-            recursive_guides = installed / "project-docs/.bundle/skills"
-            self.assertTrue((recursive_guides / "project-docs-diagram/GUIDE.md").is_file())
-            lock = json.loads((ROOT / "diagram-upstream.json").read_bytes())
-            for bundle in (installed / "project-docs-diagram/.bundle", installed / "project-docs/.bundle"):
-                path = "scripts/render_native_diagram.py"
-                self.assertEqual(hashlib.sha256((bundle / path).read_bytes()).hexdigest(), lock["files"][path])
+            yield root, old, project, env
 
-    def test_installed_drawing_cli_starts_without_project_docs_business_modules(self):
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            scripts = root / "scripts"
-            shutil.copytree(SKILL / ".bundle/scripts", scripts, ignore=shutil.ignore_patterns(
-                "lifecycle_*", "product_*", "project_doc_*", "validate_project_doc.py", "__pycache__"))
-            env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
-            result = subprocess.run(
-                [sys.executable, str(scripts / "render_native_diagram.py"), "--help"],
-                cwd=root, env=env, capture_output=True, text=True, timeout=20,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("--render-receipt", result.stdout)
+    def assert_v0133_diagram_migration(self, scope):
+        global_install = scope == "global"
+        with self.legacy_install() as (root, old, project, env):
+            app = NpxInstallTests()
+            lock = (root / ".local/state/skills/.skill-lock.json" if global_install else project / "skills-lock.json")
+            options = ("--agent", "codex", "--global") if global_install else ("--agent", "codex")
 
-    def test_v0133_example_receipt_still_binds_source_and_preview(self):
-        examples = SKILL / "references/examples"
-        source, preview, receipt = (examples / f"apple-inbound-curved.{suffix}"
-                                    for suffix in ("drawio", "png", "render.json"))
-        payload = source.read_bytes()
-        source_hash = "919b25e1684e0c90da646a53813e946e78e1576ea7f859aaf298ed63f6163f44"
-        preview_hash = "a03e526bcd6727511e69a111c61785dfd7d1379ed9a101cac7e8246c682c1009"
-        self.assertEqual(hashlib.sha256(payload).hexdigest(), source_hash)
-        self.assertEqual(hashlib.sha256(preview.read_bytes()).hexdigest(), preview_hash)
-        diagram = {"renderReceipt": {"path": receipt.name},
-                   "source": {"path": source.name, "sha256": source_hash},
-                   "exports": [{"path": preview.name, "sha256": preview_hash}]}
-        self.assertEqual(validate_render_binding(receipt.read_bytes(), diagram, drawio_source=payload), {})
-        with self.assertRaises(ValueError):
-            validate_render_binding(receipt.read_bytes(), diagram, drawio_source=payload + b" ")
+            def run(*args):
+                result = subprocess.run(args, cwd=project, env=env, text=True, capture_output=True, timeout=120)
+                self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+            run("node", str(old / "bin/project-docs.js"), *options)
+            self.assertIn(NAME, json.loads(lock.read_bytes())["skills"])
+            self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+            if scope == "linked-workspace":
+                workspace_skills = project / ".agents/skills"
+                physical = project / "shared-skills"
+                workspace_skills.rename(physical)
+                workspace_skills.symlink_to(physical, target_is_directory=True)
+            run("node", str(ROOT / "bin/project-docs.js"), *options)
+            project_skills = (root if global_install else project) / ".agents/skills"
+            self.assertFalse((project_skills / "project-docs/.bundle/skills" / NAME).exists())
+            self.assertTrue((root / ".agents/skills" / NAME / "SKILL.md").is_file())
+            self.assertTrue((project_skills / "project-docs-product/SKILL.md").is_file())
+            self.assertNotIn(NAME, json.loads(lock.read_bytes())["skills"])
+            if not global_install:
+                self.assertEqual(list((root / ".agents/skills").rglob("SKILL.md")),
+                                 [root / ".agents/skills" / NAME / "SKILL.md"])
+                self.assertFalse((project_skills / NAME).exists())
+                version = json.loads((ROOT / "package.json").read_bytes())["config"]["skills_cli_version"]
+                run("npx", "-y", f"skills@{version}", "experimental_install", "--force")
+                self.assertFalse((project_skills / NAME).exists())
+            self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex")
+                         and os.name == "posix" and os.geteuid() != 0, "requires real Codex and POSIX file permissions")
+    def test_successful_npm_with_stale_lock_cannot_commit_project_update(self):
+        for scope in ("project", "global", "xdg"):
+            with self.subTest(scope=scope), self.legacy_install() as (root, old, project, env):
+                if scope == "global":
+                    env.pop("XDG_STATE_HOME")
+                options = ("--agent", "codex") if scope == "project" else ("--agent", "codex", "--global")
+                skills = (project if scope == "project" else root) / ".agents/skills"
+                lock = {"project": project / "skills-lock.json", "global": root / ".agents/.skill-lock.json",
+                        "xdg": root / ".local/state/skills/.skill-lock.json"}[scope]
+                first = subprocess.run(["node", str(old / "bin/project-docs.js"), *options], cwd=project, env=env,
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                previous = {name: (skills / name / "SKILL.md").stat().st_ino for name in NAMES}
+                before = json.loads(lock.read_bytes())["skills"]
+                lock.chmod(0o444)
+                result = subprocess.run(["node", str(ROOT / "bin/project-docs.js"), *options], cwd=project, env=env,
+                                        capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("安装记录", result.stderr)
+                self.assertEqual({name: (skills / name / "SKILL.md").stat().st_ino for name in NAMES}, previous)
+                self.assertEqual(json.loads(lock.read_bytes())["skills"], {k: v for k, v in before.items() if k != NAME})
+                self.assertEqual(lock.stat().st_mode & 0o777, 0o444)
+                self.assertEqual(NpxInstallTests().codex_skill_names(project, env).count(NAME), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_same_source_update_requires_new_content_digest(self):
+        for scope in ("project", "global", "xdg"):
+            with self.subTest(scope=scope), self.legacy_install() as (root, _, project, env):
+                # Keep the package path constant while changing the installed content.
+                source = root / "source"
+                source.mkdir()
+                for directory in ("bin", "scripts", "skills"):
+                    shutil.copytree(ROOT / directory, source / directory, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+                shutil.copyfile(ROOT / "package.json", source / "package.json")
+                if scope == "global":
+                    env.pop("XDG_STATE_HOME")
+                argv = ["node", str(source / "bin/project-docs.js")]
+                if scope != "project":
+                    argv.append("--global")
+                lock = {"project": project / "skills-lock.json", "global": root / ".agents/.skill-lock.json",
+                        "xdg": root / ".local/state/skills/.skill-lock.json"}[scope]
+                installed = (project if scope == "project" else root) / ".agents/skills/project-docs/SKILL.md"
+                field = "computedHash" if scope == "project" else "skillFolderHash"
+
+                def run(environment):
+                    return subprocess.run(argv, cwd=project, env=environment, capture_output=True, text=True, timeout=120)
+
+                first = run(env)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                before = json.loads(lock.read_bytes())
+                old_content = installed.read_bytes()
+                authored = source / "skills/project-docs/SKILL.md"
+                updated_content = authored.read_bytes() + b"\nSame-source upgrade fixture.\n"
+                authored.write_bytes(updated_content)
+                probe = root / "block-skills-lock-write.cjs"
+                attempts = root / "lock-fault-observed"
+                probe.write_text(r'''
+const fs = require("node:fs");
+const fsp = require("node:fs/promises");
+const path = require("node:path");
+const writeFile = fsp.writeFile;
+fsp.writeFile = async function(file, ...args) {
+  if (typeof file === "string" && path.resolve(file) === process.env.LOCK_FAULT_PATH) {
+    fs.appendFileSync(process.env.LOCK_FAULT_OBSERVED, "EIO\n");
+    throw Object.assign(new Error("injected lock write failure"), {code: "EIO"});
+  }
+  return writeFile.call(this, file, ...args);
+};
+require("node:module").syncBuiltinESMExports();
+''')
+                failed = run({**env, "NODE_OPTIONS": f"--require={probe}", "LOCK_FAULT_PATH": str(lock),
+                              "LOCK_FAULT_OBSERVED": str(attempts)})
+                self.assertTrue(attempts.is_file(), failed.stderr)
+                self.assertNotEqual(failed.returncode, 0, failed.stdout)
+                self.assertIn("安装记录", failed.stderr)
+                self.assertEqual(installed.read_bytes(), old_content)
+                self.assertEqual(json.loads(lock.read_bytes()), before)
+                app = NpxInstallTests()
+                self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+                retry = run(env)
+                self.assertEqual(retry.returncode, 0, retry.stderr)
+                self.assertEqual(installed.read_bytes(), updated_content)
+                after = json.loads(lock.read_bytes())["skills"]["project-docs"]
+                self.assertNotEqual(after[field], before["skills"]["project-docs"][field])
+                self.assertEqual(after["source"], before["skills"]["project-docs"]["source"])
+                reuse = run(env)
+                self.assertEqual(reuse.returncode, 0, reuse.stderr)
+                self.assertEqual(json.loads(lock.read_bytes())["skills"]["project-docs"][field], after[field])
+                self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_corrupt_xdg_lock_can_be_recovered_and_retried_across_filesystems(self):
+        with self.legacy_install() as (root, _, project, env):
+            argv = ["node", str(ROOT / "bin/project-docs.js"), "--global"]
+
+            def run(environment):
+                return subprocess.run(argv, cwd=project, env=environment, capture_output=True, text=True, timeout=120)
+
+            first = run(env)
+            self.assertEqual(first.returncode, 0, first.stderr)
+            lock = root / ".local/state/skills/.skill-lock.json"
+            original = lock.read_bytes()
+            installed = root / ".agents/skills/project-docs/SKILL.md"
+            inode = installed.stat().st_ino
+            shim = root / "bin/npx"
+            shim.parent.mkdir()
+            shim.write_text(f'#!/bin/sh\n{shlex.quote(shutil.which("npx"))} "$@" || exit $?\n'
+                            'printf \'{"skills":\' > "$LOCK_FAULT_PATH"\nexit 37\n')
+            shim.chmod(0o755)
+            probe = root / "cross-device-lock.cjs"
+            probe.write_text(r'''
+const fs = require("node:fs");
+const path = require("node:path");
+const renameSync = fs.renameSync;
+fs.renameSync = function(from, to, ...args) {
+  if (from === process.env.LOCK_FAULT_PATH && path.dirname(from) !== path.dirname(to))
+    throw Object.assign(new Error("EXDEV: cross-device link"), {code: "EXDEV"});
+  return renameSync.call(this, from, to, ...args);
+};
+''')
+            failed = run({**env, "PATH": f"{shim.parent}{os.pathsep}{env['PATH']}", "LOCK_FAULT_PATH": str(lock),
+                          "NODE_OPTIONS": f"--require={probe}"})
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn("(37)", failed.stderr)
+            self.assertNotIn("恢复失败", failed.stderr)
+            self.assertEqual(lock.read_bytes(), original)
+            quarantined, = lock.parent.glob(lock.name + ".failed-*")
+            self.assertEqual(quarantined.read_bytes(), b'{"skills":')
+            self.assertIn(str(quarantined), failed.stderr)
+            self.assertEqual(installed.stat().st_ino, inode)
+            app = NpxInstallTests()
+            self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+            retry = run(env)
+            self.assertEqual(retry.returncode, 0, retry.stderr)
+            self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex")
+                         and os.name == "posix", "requires real Codex and POSIX signals")
+    def test_parent_only_cancel_waits_for_diagram_rollback(self):
+        probe = r'''
+import os, runpy, sys, time
+from pathlib import Path
+
+manager = sys.argv.pop(1)
+rename = Path.rename
+
+def interrupt_after_archive(source, destination):
+    result = rename(source, destination)
+    if str(source) == os.environ["OLD_DIAGRAM"] and ".diagram-backups" in Path(destination).parts:
+        print("Diagram archive reached", flush=True)
+        os.kill(os.getppid(), int(os.environ["PARENT_SIGNAL"]))
+        time.sleep(0.2)
+    return result
+
+Path.rename = interrupt_after_archive
+sys.path.insert(0, str(Path(manager).parent))
+sys.argv[0] = manager
+runpy.run_path(manager, run_name="__main__")
+'''
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            with self.subTest(signal=sig.name), self.legacy_install() as (root, old, project, env):
+                first = subprocess.run(["node", str(old / "bin/project-docs.js")], cwd=project, env=env,
+                                       capture_output=True, text=True, timeout=120)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                local = project / ".agents/skills" / NAME
+                lock = project / "skills-lock.json"
+                original = lock.read_bytes()
+                inode = local.stat().st_ino
+                launcher = root / "diagram-probe"
+                launcher.write_text(f"#!{sys.executable}\n" + probe)
+                launcher.chmod(0o755)
+                result = subprocess.run(["node", str(ROOT / "bin/project-docs.js")], cwd=project,
+                                        env={**env, "UNDERSTAND_PYTHON": str(launcher), "OLD_DIAGRAM": str(local),
+                                             "PARENT_SIGNAL": str(int(sig))},
+                                        capture_output=True, text=True, timeout=120)
+                self.assertIn("Diagram archive reached", result.stdout)
+                self.assertEqual(result.returncode, 128 + sig, result.stderr)
+                self.assertTrue(local.is_dir(), result.stderr)
+                self.assertEqual(local.stat().st_ino, inode)
+                self.assertFalse((root / ".agents/skills" / NAME).exists())
+                self.assertEqual(lock.read_bytes(), original)
+                self.assertEqual(NpxInstallTests().codex_skill_names(project, env).count(NAME), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_failed_global_upgrade_restores_the_active_skills_lock(self):
+        for use_xdg in (False, True):
+            with self.subTest(use_xdg=use_xdg), self.legacy_install() as (root, old, project, env):
+                if not use_xdg:
+                    env.pop("XDG_STATE_HOME")
+                skills = root / ".agents/skills"
+                default_lock = skills.parent / ".skill-lock.json"
+                lock = root / ".local/state/skills/.skill-lock.json" if use_xdg else default_lock
+                options = ("--agent", "codex", "--global")
+                first = subprocess.run(["node", str(old / "bin/project-docs.js"), *options], cwd=project,
+                                       env=env, capture_output=True, text=True, timeout=120)
+                self.assertEqual(first.returncode, 0, first.stderr)
+                before = json.loads(lock.read_bytes())["skills"]
+                self.assertIn(NAME, before)
+                app = NpxInstallTests()
+                self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+                previous = {name: (skills / name / "SKILL.md").read_bytes() for name in NAMES}
+                npx = root / "bin/npx"
+                npx.parent.mkdir()
+                npx.write_text(f'#!/bin/sh\n{shlex.quote(shutil.which("npx"))} "$@" || exit $?\nexit 37\n')
+                npx.chmod(0o755)
+                failed = subprocess.run(["node", str(ROOT / "bin/project-docs.js"), *options], cwd=project,
+                                        env={**env, "PATH": f"{npx.parent}{os.pathsep}{env['PATH']}"},
+                                        capture_output=True, text=True, timeout=120)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertIn("(37)", failed.stderr)
+                self.assertEqual({name: (skills / name / "SKILL.md").read_bytes() for name in NAMES}, previous)
+                self.assertEqual(app.codex_skill_names(project, env).count(NAME), 1)
+                self.assertEqual(default_lock.exists(), not use_xdg)
+                after = json.loads(lock.read_bytes())["skills"]
+                self.assertNotIn(NAME, after)
+                self.assertEqual({name: after[name] for name in NAMES}, {name: before[name] for name in NAMES})

@@ -21,9 +21,9 @@
 
 这是对公开示例应用的实际代码走读，不是生产落地或效果承诺。[案例页](docs/examples/petclinic/README.md)保留案例任务说明、固定提交、生成过程和验证边界；你可以直接阅读成品后再决定是否安装。
 
-同一集合还支持 PRD 与可点击原型、Java / FastAPI 接口文档、技术图、项目说明，以及从业务痛点到上线的生命周期交接。统一入口 `project-docs` 按任务组合六个专用 Skill。支持 Codex、Claude Code、ZCode、DSH、Gemini CLI、Grok Build、pi 和 OpenCode，所有宿主复用同一仓库和渲染引擎。
+Project Docs 支持 PRD 与可点击原型、Java / FastAPI 接口文档、项目说明，以及从业务痛点到上线的生命周期交接。统一入口 `project-docs` 按任务组合五个专用 Skill，技术图由独立发布的 Diagram 提供。支持 Codex、Claude Code、ZCode、DSH、Gemini CLI、Grok Build、pi 和 OpenCode，共享本机已安装的渲染引擎。
 
-当前版本：[0.13.3](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.13.3)。改动记录见[变更日志](CHANGELOG.md)。
+当前版本：[0.14.0](https://github.com/ainiaa/skills-project-docs/releases/tag/v0.14.0)。改动记录见[变更日志](CHANGELOG.md)。
 
 ## 快速开始
 
@@ -33,25 +33,19 @@
 bash install.sh --uninstall --host codex
 ```
 
-也可以直接安装到 Codex（需要 Node.js 与 npm）：
-
-```bash
-npx skills@1.7.6 add ainiaa/skills-project-docs --skill '*' -g -a codex
-```
-
-此方式附带各 Skill 所需的共享脚本和资料；运行脚本需要 Python 3.11+，Product 校验还需要在该 Python 环境安装 [Markdown 解析依赖](scripts/requirements-product.txt)。安装时不会自动安装这些依赖、Product 的第三方 Skill 或绘图引擎；绘图时如果缺少引擎，是否安装须遵守用户授权和宿主规则。需要完整安装时，先用 `npx skills@1.7.6 remove -g -a codex` 交互式移除本集合的同名条目，再使用下方的安装器，以免路径冲突。选择单个 Skill 可把 `'*'` 换成名称。更新时用 `npx skills@1.7.6 update -g <已安装的本集合 Skill 名称>` 指定名称，更新后刷新宿主的 Skill 发现。
-
-也可以使用本项目的 GitHub 安装命令，同时安装 Product 需要的三个第三方 Skill：
+安装 Project Docs 及官方 Diagram 依赖：
 
 ```bash
 npx github:ainiaa/skills-project-docs --with-deps --agent codex --global
 ```
 
-省略 `--with-deps` 只安装本集合；省略 `--global` 安装到当前项目；Claude Code 使用 `--agent claude-code`。更新时重新运行同一命令：本集合的安装记录指向临时 npx 缓存，不应依赖 `skills update` 更新这些条目。命令会从官方上游获取最新依赖。为保护已有内容，遇到已修改或无法确认为相同副本的同名项目 Skill、其他方式安装或安装后被修改的同名第三方 Skill 时会停止并提示，不自动覆盖。需要 Python 3.11+、Git、Node.js、npm 和网络；此命令不安装 Python 包或绘图引擎。
+省略 `--with-deps` 可跳过三个 Product 上游 Skill 的自动安装。省略 `--global` 会把 Project Docs 的入口安装到当前项目，Codex 的 Diagram 仍在用户范围共享。Claude Code 使用 `--agent claude-code`。更新时重新运行同一命令。此方式需要 Python 3.11+、Git、Node.js、npm 和网络，Product 校验另需[固定 Markdown 解析依赖](scripts/requirements-product.txt)。
+
+需要自动安装和更新 Diagram 时，使用上面的套件命令。只复制一个 Project Docs Skill 的高级用法可直接运行 `npx skills@1.7.6 add ainiaa/skills-project-docs --skill <名称> -g -a codex`，其绘图依赖由 Diagram 官方安装器管理。
 
 同一用户的安装通过 `~/.agents/.project-docs-install.lock` 串行执行。若进程被强制终止，请先确认没有安装进程运行，并检查目标 Skill 目录旁的 `.project-docs-backup-*` 备份，再移除遗留锁并重试。
 
-1. 克隆仓库，一次安装统一入口、六个专用 Skill 与缺失的绘图引擎：
+1. 克隆仓库，一次安装统一入口、五个专用 Skill、官方 Diagram 依赖与缺失的绘图引擎：
 
    ```bash
    git clone https://github.com/ainiaa/skills-project-docs.git
@@ -96,7 +90,7 @@ npx github:ainiaa/skills-project-docs --with-deps --agent codex --global
 | 从业务痛点跨阶段推进，或中途接续已有需求 | [`project-docs-lifecycle`](skills/project-docs-lifecycle/SKILL.md) | 阶段交接、最小版本化追踪、真实验证证据；本地校验不替代批准或上线 |
 | 从业务资料梳理需求、创建或修改 PRD，并按需交付交互界面原型 | [`project-docs-product`](skills/project-docs-product/SKILL.md) | PRD、可点击 HTML、必要截图及评审记录 |
 | 从 Spring MVC、Feign 或 FastAPI 源码生成接口文档 | [`project-docs-api`](skills/project-docs-api/SKILL.md) | Markdown、Postman Collection、cURL 示例 |
-| 根据仓库证据绘制架构、流程、时序、ERD 等技术图 | [`project-docs-diagram`](skills/project-docs-diagram/SKILL.md) | 可编辑图源、按需导出的图片或 PDF、验证回执 |
+| 根据仓库证据绘制架构、流程、时序、ERD 等技术图 | [`project-docs-diagram`](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/SKILL.md) | 可编辑图源、按需导出的图片或 PDF、验证回执 |
 | 根据源码与需求资料介绍项目、评估架构、描述功能或引导新开发者 | [`project-docs-overview`](skills/project-docs-overview/SKILL.md) | 带来源的项目总览、架构总览、功能说明或上手手册 Markdown；按需交付 explainer HTML |
 
 ### 按读者与用途交付
@@ -111,7 +105,7 @@ npx github:ainiaa/skills-project-docs --with-deps --agent codex --global
 | 熟悉技术但不了解业务的研发人员 | 先补业务对象与规则，再给任务所需技术信息 |
 | 决策者比较方案 | 影响、备选、收益、代价与成立条件 |
 
-读者适配改变表达与组织，保留相同的事实、规则和授权边界。同一需求沿用唯一正式 PRD、版本及 FR/AC；API 生成原文和逐字接口片段不重写，必要解读放交付回复或独立说明；图形不删必需关系，生命周期摘要不替代证据或批准。混合读者优先共用主干，再按任务展开细节。统一入口与六个子 Skill 均引用同一份[读者与用途约定](references/audience.md)，直接调用也适用。
+读者适配改变表达与组织，保留相同的事实、规则和授权边界。同一需求沿用唯一正式 PRD、版本及 FR/AC；API 生成原文和逐字接口片段不重写，必要解读放交付回复或独立说明；图形不删必需关系，生命周期摘要不替代证据或批准。混合读者优先共用主干，再按任务展开细节。统一入口与五个专用 Skill 均引用同一份读者与用途约定，直接调用也适用。[读者与用途约定](references/audience.md)
 
 ```text
 使用 $project-docs-product 把这份已明确的需求整理给业务、研发和测试共阅，保留同一正式 PRD。
@@ -240,7 +234,7 @@ CI 执行确定性与无界面浏览器检查，明确标记模型行为未执�
 | 其他图型 | C4、UML 时序、BPMN 可视子集、ERD 等已实现 profile；其余官方图型可编写引擎原生文件并验收 |
 | 可用渲染引擎 | Mermaid、PlantUML、draw.io、Archify；按需求选择引擎和导出格式 |
 
-源码行校验能证明引用位置存在，不能单独证明业务关系、运行时行为或图面质量。画图遵循[绘图规范](docs/DIAGRAM_STANDARD.md)，审图与交付使用[出图检查清单](skills/project-docs-diagram/references/diagram-checklist.md)。[能力审计](docs/RENDERER_CAPABILITY_AUDIT.md)区分官方引擎能力、本项目的自动生成能力与原生文件通道。
+源码行校验能证明引用位置存在，不能单独证明业务关系、运行时行为或图面质量。画图遵循[绘图规范](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/DIAGRAM_STANDARD.md)，审图与交付使用[出图检查清单](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/diagram-checklist.md)。[能力审计](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/RENDERER_CAPABILITY_AUDIT.md)区分官方引擎能力、本项目的自动生成能力与原生文件通道。
 
 ### 四个渲染引擎分别能画什么
 
@@ -255,7 +249,7 @@ CI 执行确定性与无界面浏览器检查，明确标记模型行为未执�
 
 按官网目录细分，Mermaid 还包括用户旅程、饼图、象限、需求、用例、Git 图、时间线、ZenUML、Sankey、XY、Block、Packet、看板、Architecture、Radar、Event Modeling、Treemap、Venn、Ishikawa、Wardley、Cynefin、TreeView 等；完整且可能变化的清单以[官方语法目录](https://mermaid.js.org/intro/syntax-reference.html)为准。PlantUML 的 UML 图还包括对象图，其非 UML 图包括 EBNF、正则、网络图、Salt 界面图、ArchiMate、SDL、Ditaa、Chronology、WBS、IE／Chen ER 和图表等，详见[官方图型目录](https://plantuml.com/)。draw.io 是自由形状编辑器，除了上表还可绘制思维导图、甘特、看板、组织图、机架图等；其[官方示例目录](https://www.drawio.com/docs/diagram-types/)是示例集合，并非受限的类型清单。Archify 3.2.0 的十种 typed 图均已接入原生通道，包括 ERD、树、类图、时间线与耗时瀑布图；IR v2 转换器仍仅覆盖已有 profile。 3.2.0 新增的 `explainer` 已通过 `project-docs-overview` 接入，作为独立的一页文档模式；它不属于这十种图型，不传给原生图形脚本。
 
-因此，“支持某种图”有两种用法：上表 IR v2 列可从本项目分型 IR 确定性转换；其他官方图型由 Skill 根据需求和证据编写原生图源，再用官方引擎验收。后者不是每种图都有独立的自动转换器。[完整差异与边界](docs/RENDERER_CAPABILITY_AUDIT.md)列出更多图型。
+因此，“支持某种图”有两种用法：上表 IR v2 列可从本项目分型 IR 确定性转换；其他官方图型由 Skill 根据需求和证据编写原生图源，再用官方引擎验收。后者不是每种图都有独立的自动转换器。[完整差异与边界](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/RENDERER_CAPABILITY_AUDIT.md)列出更多图型。
 
 | 引擎 | 保留的图源／展示文件 | 本项目可请求的导出格式 |
 |---|---|---|
@@ -276,9 +270,9 @@ HTML 是 Archify 的交互展示文件；其余三种引擎的 HTML 不是本项
 
 从 0.4.x 升级时，在原仓库运行 `bash install.sh`。安装器会把本仓库拥有的 `understand-docs`、`understand-arch`、`understand-project` 及更早的旧名称链接迁移到 `project-docs` 集合，之后使用新名称调用；无关同名目录和链接会保留。新入口存在冲突时，安装器会在改动任何宿主链接之前退出。迁移后运行 `bash install.sh --doctor`，再刷新或重启宿主的 Skill 发现。
 
-原有 `UNDERSTAND_PYTHON`、`UNDERSTAND_RENDERER_HOME`、各引擎 CLI 覆盖变量及共享引擎缓存路径继续有效。兼容脚本 `install-arch.sh` 仍只管理 Codex 的绘图入口，目标名称改为 `project-docs-diagram`；完整集合使用 `install.sh`。
+原有 `UNDERSTAND_PYTHON`、`UNDERSTAND_RENDERER_HOME`、各引擎 CLI 覆盖变量及共享引擎缓存路径继续有效。兼容脚本 `install-arch.sh` 将 Codex 的绘图安装转交 Diagram 官方安装器。完整集合使用 `install.sh`。
 
-[install.sh](install.sh) 默认把统一入口和六个专用 Skill 软链接到 Codex 的 `~/.codex/skills` 和 Claude Code 的 `~/.claude/skills`，补齐三个必要第三方 Skill，并自动安装当前缺失的四个绘图引擎。本集合链接共用仓库文件，更新一次即可同步更新。安装前会检查所有目标路径及必要 Skill，保留无关目录和软链接；本仓库拥有的旧名称链接会迁移。`--uninstall` 只移除本仓库拥有的 Skill 链接，**不会删除**第三方 Skill 或共享引擎。[Claude Code 官方文档](https://code.claude.com/docs/en/skills#choose-where-skills-load)确认个人 Skill 目录与软链接可用；这里支持的是本地 Claude Code，会话之外的 Claude 云端环境不读取本机目录。
+[install.sh](install.sh) 默认把统一入口和五个专用 Skill 软链接到 Codex 的 `~/.codex/skills` 和 Claude Code 的 `~/.claude/skills`，补齐三个必要第三方 Skill，并自动安装当前缺失的四个绘图引擎。本集合链接共用仓库文件，更新一次即可同步更新。安装前会检查所有目标路径及必要 Skill，保留无关目录和软链接；本仓库拥有的旧名称链接会迁移。`--uninstall` 只移除本仓库拥有的 Skill 链接，**不会删除**第三方 Skill 或共享引擎。[Claude Code 官方文档](https://code.claude.com/docs/en/skills#choose-where-skills-load)确认个人 Skill 目录与软链接可用；这里支持的是本地 Claude Code，会话之外的 Claude 云端环境不读取本机目录。
 
 必要 Skill 先检查目标技能目录；Codex 还检查 `~/.agents/skills` 和其配置中启用的插件缓存，Claude Code 检查已启用、用户级插件的注册位置。不会把任意缓存或其他宿主的 Skill 当成已加载。已有入口/资源不完整、同名路径冲突或可见的多份内容不同时，停止并报告，不猜版本或覆盖。仅缺失项需要 Git 和网络：从[安装脚本声明的官方提交](scripts/install_product_dependencies.py)暂存所需 Skill 目录及许可、校验后安装，并记录 `.project-docs-source.json`。文件就绪不等于宿主已经加载或模型行为已验证。
 
@@ -293,8 +287,8 @@ HTML 是 Archify 的交互展示文件；其余三种引擎的 HTML 不是本项
 | `bash install.sh --host all` | 为全部八个宿主安装本集合并补齐必要 Skill；共用绘图引擎 |
 | `bash install.sh --host opencode --no-engines` | 只为 OpenCode 安装本集合与必要 Skill，跳过绘图引擎 |
 | `bash install.sh --doctor` | 只读检查 Skill 链接、必要第三方 Skill 和引擎；缺失返回非零，不安装 |
-| `bash install.sh --update` | 快进更新当前跟踪分支，重新安装集合与六个子 Skill，并升级低于新版集合最低版本的绘图 CLI |
-| `bash install.sh --update-deps` | 不拉取本集合仓库，同步绘图 CLI/链接并补齐必要 Skill；已有第三方 Skill 不升级 |
+| `bash install.sh --update` | 快进更新当前跟踪分支，重新安装套件，更新官方 Diagram 和需要升级的渲染引擎 |
+| `bash install.sh --update-deps` | 检查 Diagram 正式版、同步绘图 CLI 并补齐必要 Skill，沿用当前套件版本 |
 | `bash install.sh --update --no-engines` | 更新本集合并补齐必要 Skill，保留原有引擎自动安装偏好 |
 | `bash install.sh --uninstall --host all` | 移除本集合链接，保留第三方 Skill 和共享引擎 |
 
@@ -308,7 +302,7 @@ git remote set-url origin https://github.com/ainiaa/skills-project-docs.git
 
 ### 宿主支持
 
-2026-10-15 核对的官方加载规范如下。每个目标目录下软链接七个 Skill 目录（统一入口与六个专用能力），形成 `<skill-name>/SKILL.md` 布局，解析到本仓库的 `skills/`；脚本、引用和模板仍从真实 Skill 目录解析。安装器不依赖宿主 CLI，也不安装或升级宿主软件。
+2026-10-15 核对的官方加载规范如下。每个目标目录下软链接六个套件 Skill 目录，另由官方安装器提供 Diagram，形成 `<skill-name>/SKILL.md` 布局，解析到本仓库的 `skills/`；脚本、引用和模板仍从真实 Skill 目录解析。安装器不依赖宿主 CLI，也不安装或升级宿主软件。
 
 | 宿主 / `--host` | 本安装器管理的用户级目录 | 官方规范与加载方式 |
 |---|---|---|
@@ -353,7 +347,7 @@ bash install.sh --uninstall --host pi
 
 通过源码检出安装时，使用 `bash install.sh --update --host <宿主>`，也可在当前宿主中说“使用 project-docs 更新本集合及依赖”，由 Skill 显式传入对应 `--host`。升级读取当前 Git 分支的跟踪上游，不自动切换分支；本地有未提交或未跟踪文件、处于 detached HEAD、未配置上游或无法快进时会停止，不自动暂存、重置或覆盖本地改动。仓库更新成功后，用新版安装器同步链接与依赖；若后续依赖步骤失败，会明确返回失败，并输出可直接执行的 `--update-deps` 重试命令，保留原 `--host`、引擎选择和带空格的仓库路径。
 
-六个子 Skill 随同一仓库更新。四个绘图 CLI 以本集合锁定并验收的版本为最低基线，保留下载校验；更新时保留相同或更高的稳定版本，无法识别版本则报错停止，避免覆盖或降级已有工具。新版准备成功后才切换受管入口，旧版本目录保留。macOS 的 draw.io 更新安装在共享管理目录，Linux 使用现有 apt 安装流程，可能需要系统权限。`*_OFFICIAL_CLI` 显式指定的工具保留原路径并提示由外部管理；管理目录中的自定义入口也不会被强行覆盖。PDLC、understand-anything 和 CodeGraph 属于按需使用的外部能力，不作为本集合必装依赖，也不扫描升级用户的其他全局 Skill 或软件。
+套件的六个入口随同一仓库更新，Diagram 随独立仓的正式发布更新。四个绘图 CLI 以 Diagram 发布版声明的最低版本为基线，保留下载校验。更新时保留相同或更高的稳定版本，无法识别版本则报错停止。新版准备成功后才切换受管入口，旧版本目录保留。macOS 的 draw.io 更新安装在共享管理目录，Linux 使用现有 apt 安装流程，可能需要系统权限。`*_OFFICIAL_CLI` 显式指定的工具保留原路径并提示由外部管理；管理目录中的自定义入口也不会被强行覆盖。PDLC、understand-anything 和 CodeGraph 属于按需使用的外部能力。
 
 `--update`、`--update-deps` 均支持 `--engine mermaid` 等选项限定 CLI 范围；这两个命令中的 `--no-engines` 只跳过本次引擎同步，不改变原有自动安装偏好，仍补齐缺失的必要 Skill。已有第三方 Skill 不自动升级，即使其版本不同或未知也不替换；第三方升级另走其上游机制。普通生成任务不会在运行前自动联网升级。
 
@@ -404,15 +398,13 @@ Skill 会定位源码并运行生成器；完整交付物包括 Markdown、Postm
 
 ## 使用 Project Docs Diagram
 
-绘图源码、问题反馈和独立发布见 [Project Docs Diagram](https://github.com/ainiaa/skills-project-docs-diagram)。只需要绘图时，可以从独立仓安装 `project-docs-diagram`。整套安装会随包提供经过兼容验证的绘图版本，原有 Skill 名称和用法继续适用。
+[Project Docs Diagram](https://github.com/ainiaa/skills-project-docs-diagram) 发布和管理唯一的绘图入口 `project-docs-diagram`。只需要出图时，按独立仓安装说明运行官方 Diagram 安装器。
 
-```bash
-npx skills@1.7.6 add ainiaa/skills-project-docs-diagram --skill project-docs-diagram -g -a codex
-```
+Project Docs 的 Git 和 npm 安装入口都会检查 Diagram 的最新正式发布。缺失时安装，已有最新版时复用，旧版先校验发布清单再更新。项目级和全局套件安装均使用宿主的用户级 Diagram。安装会检查当前项目内的旧绘图入口，将可识别的旧副本移出 Skill 扫描范围并保存备份。有未确认来源或本地修改的项目级副本时，安装会报告冲突。卸载 Project Docs 会保留 Diagram。项目内的图源和回执可以继续使用。
 
-已经通过套件安装绘图 Skill 时，继续升级套件即可。Codex 全局用户可先升级套件，再运行上面的独立安装命令切换更新来源。套件更新会把旧的绘图链接迁移到 Skills CLI 使用的同一个绘图目录，并保留独立安装内容。套件卸载会清理自身链接，并保留独立绘图 Skill。切换前请备份用户修改过的副本。项目内的图源和回执可以继续使用。
+从已安装的 Skill 路径运行时，Project Docs 按该宿主查找 Diagram。从共享源码直接运行时，可用 `PROJECT_DOCS_HOST=opencode python3 scripts/diagram_dependency.py --runtime` 核对 OpenCode 实际使用的安装路径。`PROJECT_DOCS_HOST` 与 `install.sh --host` 使用同一宿主名称。
 
-在 Codex 或 Claude Code 中说“根据代码生成架构图”即可开始。Skill 按用途选图型和引擎，再按[绘图规范](docs/DIAGRAM_STANDARD.md)规划整图。明确要求 C4、流程图、泳道图、时序图或其他图型时，会采用对应记法。
+在 Codex 或 Claude Code 中说“根据代码生成架构图”即可开始。Skill 按用途选图型和引擎，再按[绘图规范](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/DIAGRAM_STANDARD.md)规划整图。明确要求 C4、流程图、泳道图、时序图或其他图型时，会采用对应记法。
 
 可以直接说目标，也可以显式触发 Skill 并指定引擎、图型、导出格式。下列示例使用 Codex 的 `$project-docs-diagram`；在 Claude Code 中将其写作 `/project-docs-diagram`：
 
@@ -428,7 +420,7 @@ npx skills@1.7.6 add ainiaa/skills-project-docs-diagram --skill project-docs-dia
 
 未指定引擎时，Skill 先按问题选图型，再选能表达该图型的引擎；项目／模块架构总览默认用 draw.io。明确指定引擎或导出格式时按要求执行；不支持的组合会报告错误。以上 Mermaid 状态图和 Archify workflow 走**官方原生图源通道**，不是 IR v2 转换。
 
-Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生成可编辑图源，调用已安装的官方引擎导出指定格式，再核对源码证据与实际成图。已实现的图型使用[分型 IR v2](skills/project-docs-diagram/references/diagram-view-ir.md)；其他官方图型使用引擎原生文件和[证据清单](skills/project-docs-diagram/references/native-diagrams.md)。用户无需手写 IR、JSON 或执行 Python 命令。需要绕过 Codex 手动调用脚本时，参阅 [Project Docs Diagram Skill](skills/project-docs-diagram/SKILL.md) 中的命令行流程。
+Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生成可编辑图源，调用已安装的官方引擎导出指定格式，再核对源码证据与实际成图。已实现的图型使用[分型 IR v2](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/diagram-view-ir.md)；其他官方图型使用引擎原生文件和[证据清单](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/native-diagrams.md)。用户无需手写 IR、JSON 或执行 Python 命令。需要绕过 Codex 手动调用脚本时，参阅 [Project Docs Diagram Skill](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/SKILL.md) 中的命令行流程。
 
 ### 引擎如何参与生成
 
@@ -437,25 +429,23 @@ Skill 会读取源码和可用的 CodeGraph 信息，选择合适的图型，生
 3. **调用官方引擎**：Mermaid、PlantUML、draw.io 解析各自图源并导出所需格式；Archify 验证 typed JSON，先生成交互 HTML，再由官方查看器导出图片和 WebM，或由浏览器打印 PDF。Skill 不把一个引擎的图偷偷交给另一个引擎处理。
 4. **核查与交付**：源码图核对引用位置；架构总览连同声明的细节图一起交付。引擎通过只证明图源可解析、文件可导出；业务解释和图面效果仍需审阅。
 
-证据清单的 `claimCoverage: complete` 表示图中材料已逐项关联源码，`claimSemantics: not_proven` 则表示业务解释仍需复核。旧[架构 IR v1](skills/project-docs-diagram/references/architecture-ir.md)继续兼容。
+证据清单的 `claimCoverage: complete` 表示图中材料已逐项关联源码，`claimSemantics: not_proven` 则表示业务解释仍需复核。旧[架构 IR v1](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/architecture-ir.md)继续兼容。
 
 ## 文档
 
 - [Project Docs 统一入口](skills/project-docs/SKILL.md)
 - [Project Docs Product Skill](skills/project-docs-product/SKILL.md) · [PRD 模板](skills/project-docs-product/assets/prd-reader-template.md) · [原型规范](skills/project-docs-product/references/prototype.md)
 - [Project Docs API Skill](skills/project-docs-api/SKILL.md) · [API Document IR](references/api-document-ir.md)
-- [Project Docs Diagram Skill](skills/project-docs-diagram/SKILL.md) · [绘图规范](docs/DIAGRAM_STANDARD.md) · [出图检查清单](skills/project-docs-diagram/references/diagram-checklist.md)
+- [Project Docs Diagram Skill](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/SKILL.md) · [绘图规范](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/DIAGRAM_STANDARD.md) · [出图检查清单](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/references/diagram-checklist.md)
 - [Project Docs Overview Skill](skills/project-docs-overview/SKILL.md)
-- [渲染引擎能力审计](docs/RENDERER_CAPABILITY_AUDIT.md) · [draw.io 模板取舍](docs/ARCHITECTURE_TEMPLATE_RESEARCH.md)
+- [渲染引擎能力审计](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/RENDERER_CAPABILITY_AUDIT.md) · [draw.io 模板取舍](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/docs/ARCHITECTURE_TEMPLATE_RESEARCH.md)
 - [变更日志](CHANGELOG.md)
 
 ## 开发与验证
 
-绘图运行文件由 [`diagram-upstream.json`](diagram-upstream.json) 记录的上游固定版本生成。先在绘图仓提交和发布，再在套件仓使用 `python3 scripts/sync_diagram.py --update <tag> --commit <完整提交>` 显式升级。用 `python3 scripts/sync_diagram.py --check` 离线核对，随后重建安装快照并运行套件回归。
+通过 `python3 scripts/install_diagram_skill.py --host codex` 安装当前最新正式版 Diagram，套件验收使用该独立安装。绘图引擎可以通过 `python3 scripts/install_renderers.py` 交给 Diagram 管理。
 
-同步中断后可重试同一命令。同步器会先恢复上次事务，再接入新版本。如果期间有手工修改，错误会指出残留事务的路径。新增的上游运行文件和摘要会随版本锁进入绘图安装包。上游删除文件和覆盖套件自有文件仍需单独迁移。
-
-修改已纳入 Git 的运行脚本、资料或 Skill 后，运行 `python3 scripts/build_npx_bundles.py` 更新七份安装快照，使用 `--check` 检查一致性。专用入口按实际依赖打包。Product 保留聚焦取证、原生图、阶段检查和原型旅程，Overview 保留架构交付所用的 Diagram，Engineering 保留阶段检查与证据交接。Lifecycle 自带阶段取证、Product、Engineering 和 Diagram，独立的 API 文档及 Overview 交付由对应 Skill 或统一入口提供。统一入口保留全部专业路由。原型演练样例随 Product 专包分发。安装包外的说明链接到源码仓库。开发回归、发布评测、案例库和审计归档集中在源码仓库。快照内入口改名为 `GUIDE.md`，避免宿主重复发现。新增资源需先纳入 Git 跟踪，再生成快照。
+修改运行脚本、资料或 Skill 后，运行 `python3 scripts/build_npx_bundles.py` 更新六份安装快照，使用 `--check` 核对。套件里的入口说明以 `GUIDE.md` 打包。绘图脚本和规范从独立 Diagram 安装读取。新增套件资源需纳入 Git 跟踪后再生成快照。
 
 `npx skills add --skill <名称>` 复制所选 Skill 目录，因此单独安装的入口各自携带其运行文件。整套使用时，源码检出运行 `bash install.sh --host <宿主>`，各入口通过软链接复用同一检出的脚本和资料。
 

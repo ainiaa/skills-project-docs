@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from test_install_product_dependencies import isolated_upstreams
+from test_diagram_fixture import release_environment
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -26,13 +27,15 @@ class UpdateTests(unittest.TestCase):
         self.git(self.seed, "config", "user.name", "Jeff.Liu")
         self.git(self.seed, "config", "user.email", "tests@example.invalid")
         shutil.copy(REPOSITORY / "install.sh", self.seed)
+        shutil.copy(REPOSITORY / "install-arch.sh", self.seed)
         shutil.copy(REPOSITORY / ".gitignore", self.seed)
         shutil.copytree(REPOSITORY / "skills", self.seed / "skills")
         shutil.copytree(REPOSITORY / "references", self.seed / "references")
         scripts = self.seed / "scripts"
         scripts.mkdir()
         for name in ("update_project_docs.py", "python_runtime.py", "product_dependencies.py", "install_product_dependencies.py", "lifecycle_record.py",
-                     "lifecycle_quality.py", "lifecycle_test_runner.py", "lifecycle_relations.py"):
+                     "lifecycle_quality.py", "lifecycle_test_runner.py", "lifecycle_relations.py", "install_diagram_skill.py",
+                     "diagram_dependency.py", "publication_files.py"):
             source = REPOSITORY / "scripts" / name
             if source.exists():
                 shutil.copy(source, scripts / name)
@@ -62,6 +65,7 @@ class UpdateTests(unittest.TestCase):
             self.environment.pop(variable, None)
         _, launcher = isolated_upstreams(self.root)
         self.environment["UNDERSTAND_PYTHON"] = str(launcher)
+        self.environment = release_environment(self.environment)
 
     @staticmethod
     def git(directory, *arguments):
@@ -88,7 +92,7 @@ class UpdateTests(unittest.TestCase):
         result = self.run_update("--no-engines")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual((self.checkout / "VERSION").read_text(), "0.5.1\n")
-        for name in ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle"):
+        for name in ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle"):
             self.assertEqual((self.root / "codex" / "skills" / name).resolve(), self.checkout / "skills" / name)
         self.assertFalse((self.root / "claude" / "skills").exists())
         self.assertFalse((self.root / "renderers" / "no-auto-install").exists())
@@ -188,7 +192,7 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual((self.checkout / "VERSION").read_text(), "0.5.1\n")
                 directory = self.root / relative
-                for name in ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle"):
+                for name in ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle"):
                     self.assertEqual((directory / name).resolve(), self.checkout / "skills" / name)
                     (directory / name).unlink()
                 self.assertFalse((self.root / "codex" / "skills").exists())

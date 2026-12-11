@@ -321,7 +321,8 @@ class ValidateProjectDocTests(unittest.TestCase):
     @unittest.skipUnless(MERMAID_AVAILABLE, "Mermaid CLI is unavailable")
     def test_strict_diagrams_check_current_images_against_native_and_ir_bindings(self):
         import hashlib
-        from diagram_render_receipt import render_receipt
+        from diagram_dependency import drawing_module
+        render_receipt = drawing_module("diagram_render_receipt").render_receipt
 
         root = self.path.parent
         source = root / "source"

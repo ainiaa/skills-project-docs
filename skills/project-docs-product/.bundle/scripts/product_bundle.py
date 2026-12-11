@@ -7,8 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-from diagram_render_receipt import validate_render_binding
-from drawio_quality import drawio_material, read_drawio_pages
+from diagram_dependency import drawing_module, validate_render_binding
 from export_file_checks import check_export_readability
 from validate_product_doc import (DIAGRAM_IMAGE_TYPES, diagram_image_valid, document_contract, document_input,
                                   document_requirement_code, markdown_headings, markdown_inline_text, markdown_tokens,
@@ -197,9 +196,10 @@ def check_diagram_trace(source, diagram, documents, scenarios):
     if not isinstance(trace, list) or not trace or Path(diagram["source"]["path"]).suffix.lower() != ".drawio":
         raise ValueError("图元追踪须使用 draw.io 图源和非空 trace 清单")
     try:
-        pages = read_drawio_pages(source)
-        items = drawio_material(pages, flow_only=True)
-        visible = drawio_material(pages, flow_only=True, visible_only=True)
+        drawio = drawing_module("drawio_quality")
+        pages = drawio.read_drawio_pages(source)
+        items = drawio.drawio_material(pages, flow_only=True)
+        visible = drawio.drawio_material(pages, flow_only=True, visible_only=True)
     except (ValueError, ET.ParseError) as error:
         raise ValueError(f"图元追踪无法读取图源：{error}") from error
     if items and not visible:

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from test_install_product_dependencies import isolated_upstreams
+from test_diagram_fixture import release_environment
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -30,12 +31,13 @@ class InstallTests(unittest.TestCase):
         legacy.parent.mkdir(parents=True)
         legacy.write_bytes(b'{"old":"preserve"}\n')
         canonical = self.root / '.agents/skills/project-docs-diagram'
-        saved_links['project-docs-diagram'] = str(canonical)
+        del saved_links["project-docs-diagram"]
         for _ in range(2):
             result = self.run_installer()
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(saved_links, {name: os.readlink(skills / name) for name in names})
-            self.assertEqual(canonical.resolve(), REPOSITORY / 'skills/project-docs-diagram')
+            self.assertEqual(saved_links, {name: os.readlink(skills / name) for name in saved_links})
+            self.assertFalse((skills / "project-docs-diagram").is_symlink())
+            self.assertTrue((canonical / ".diagram-release.json").is_file())
             self.assertEqual((skills / 'project-docs-engineering').resolve(),
                              REPOSITORY / 'skills/project-docs-engineering')
             self.assertEqual(legacy.read_bytes(), b'{"old":"preserve"}\n')
@@ -60,7 +62,7 @@ class InstallTests(unittest.TestCase):
 
     def test_missing_or_empty_engineering_method_prevents_partial_install(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / 'scripts', collection / 'scripts')
+        shutil.copytree(REPOSITORY / 'scripts', collection / 'scripts', dirs_exist_ok=True)
         for target in (self.codex_home / 'skills').iterdir():
             target.unlink()
         method = collection / 'skills/project-docs-engineering/references/design.md'
@@ -94,7 +96,7 @@ class InstallTests(unittest.TestCase):
 
     def test_missing_packaged_entry_resource_is_rejected_by_install_and_doctor(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
+        shutil.copytree(REPOSITORY / "scripts", collection / "scripts", dirs_exist_ok=True)
         argv = ["bash", str(collection / "install.sh"), "--host", "codex", "--no-engines"]
         initial = subprocess.run(argv, env=self.environment, capture_output=True, text=True)
         self.assertEqual(initial.returncode, 0, initial.stdout + initial.stderr)
@@ -103,7 +105,7 @@ class InstallTests(unittest.TestCase):
         doctor = subprocess.run([*argv, "--doctor"], env=self.environment, capture_output=True, text=True)
         self.assertNotEqual(doctor.returncode, 0, doctor.stdout + doctor.stderr)
         self.assertIn(str(missing), doctor.stderr, doctor.stdout + doctor.stderr)
-        for name in ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
+        for name in ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
             (self.codex_home / "skills" / name).unlink()
         install = subprocess.run(argv, env=self.environment, capture_output=True, text=True)
         self.assertNotEqual(install.returncode, 0, install.stdout + install.stderr)
@@ -112,7 +114,7 @@ class InstallTests(unittest.TestCase):
 
     def test_empty_packaged_entry_resource_is_reported(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
+        shutil.copytree(REPOSITORY / "scripts", collection / "scripts", dirs_exist_ok=True)
         missing = collection / "skills/project-docs-api/.bundle/references/audience.md"
         missing.write_bytes(b"")
         result = subprocess.run(["bash", str(collection / "install.sh"), "--host", "codex", "--no-engines"],
@@ -122,7 +124,7 @@ class InstallTests(unittest.TestCase):
 
     def test_missing_or_empty_audience_stops_install_before_link_changes(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
+        shutil.copytree(REPOSITORY / "scripts", collection / "scripts", dirs_exist_ok=True)
         for target in (self.codex_home / "skills").iterdir():
             target.unlink()
         audience = collection / "references/audience.md"
@@ -143,7 +145,7 @@ class InstallTests(unittest.TestCase):
 
     def test_doctor_reports_missing_or_empty_audience_without_repairing_it(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
+        shutil.copytree(REPOSITORY / "scripts", collection / "scripts", dirs_exist_ok=True)
         argv = ["bash", str(collection / "install.sh"), "--host", "codex", "--no-engines"]
         self.assertEqual(subprocess.run(argv, env=self.environment, capture_output=True).returncode, 0)
         audience = collection / "references/audience.md"
@@ -181,6 +183,7 @@ class InstallTests(unittest.TestCase):
         shutil.copytree(REPOSITORY / "skills", collection / "skills")
         shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
         shutil.copy(INSTALLER, collection / "install.sh")
+        shutil.copy(REPOSITORY / "install-arch.sh", collection / "install-arch.sh")
         shutil.copytree(REPOSITORY / "references", collection / "references")
         shutil.copy(REPOSITORY / "VERSION", collection / "VERSION")
         (collection / "scripts/lifecycle_record.py").unlink()
@@ -191,7 +194,7 @@ class InstallTests(unittest.TestCase):
 
     def test_doctor_detects_missing_or_empty_lifecycle_runtime_resources(self):
         collection = self.linked_collection()
-        shutil.copytree(REPOSITORY / "scripts", collection / "scripts")
+        shutil.copytree(REPOSITORY / "scripts", collection / "scripts", dirs_exist_ok=True)
         argv = ["bash", str(collection / "install.sh"), "--host", "codex", "--no-engines"]
         installed = subprocess.run(argv, env=self.environment, capture_output=True, text=True)
         self.assertEqual(installed.returncode, 0, installed.stderr)
@@ -253,7 +256,7 @@ class InstallTests(unittest.TestCase):
         self.suite_target = self.codex_home / "skills" / "project-docs"
         self.claude_suite_target = self.claude_home / "skills" / "project-docs"
         self.target = self.codex_home / "skills" / "project-docs-api"
-        self.arch_target = self.codex_home / "skills" / "project-docs-diagram"
+        self.arch_target = self.root / ".agents/skills/project-docs-diagram"
         self.project_target = self.codex_home / "skills" / "project-docs-overview"
         self.claude_docs_target = self.claude_home / "skills" / "project-docs-api"
         self.claude_arch_target = self.claude_home / "skills" / "project-docs-diagram"
@@ -268,6 +271,7 @@ class InstallTests(unittest.TestCase):
             self.environment.pop(variable, None)
         _, launcher = isolated_upstreams(self.root)
         self.environment["UNDERSTAND_PYTHON"] = str(launcher)
+        self.environment = release_environment(self.environment)
 
     def host_directories(self):
         return {
@@ -285,7 +289,10 @@ class InstallTests(unittest.TestCase):
         collection = self.root / "collection"
         collection.mkdir()
         shutil.copy(INSTALLER, collection / "install.sh")
+        shutil.copy(REPOSITORY / "install-arch.sh", collection / "install-arch.sh")
         shutil.copy(REPOSITORY / "VERSION", collection / "VERSION")
+        (collection / "scripts").mkdir()
+        shutil.copy(REPOSITORY / "scripts/diagram_dependency.py", collection / "scripts")
         shutil.copytree(REPOSITORY / "skills", collection / "skills")
         shutil.copytree(REPOSITORY / "references", collection / "references")
         for directory in self.host_directories().values():
@@ -312,8 +319,8 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(self.suite_target.resolve(), REPOSITORY / "skills" / "project-docs")
         self.assertTrue(self.target.is_symlink())
         self.assertEqual(self.target.resolve(), API_SKILL)
-        self.assertTrue(self.arch_target.is_symlink())
-        self.assertEqual(self.arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertFalse(self.arch_target.is_symlink())
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
         self.assertTrue(self.project_target.is_symlink())
         self.assertEqual(self.project_target.resolve(), REPOSITORY / "skills" / "project-docs-overview")
         self.assertTrue((self.project_target / "assets" / "project-overview.md").is_file())
@@ -326,7 +333,7 @@ class InstallTests(unittest.TestCase):
         second = self.run_installer()
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(self.target.resolve(), API_SKILL)
-        self.assertEqual(self.arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
         self.assertEqual(self.project_target.resolve(), REPOSITORY / "skills" / "project-docs-overview")
         self.assertEqual(self.run_installer("--doctor").returncode, 0)
 
@@ -377,6 +384,7 @@ class InstallTests(unittest.TestCase):
                             f"os.execv({real!r},[{real!r},*sys.argv[1:]])\n")
         launcher.chmod(0o755)
         self.environment["UNDERSTAND_PYTHON"] = str(launcher)
+        self.environment = release_environment(self.environment)
         result = self.run_installer("--host", "codex", "--engine", "mermaid", isolated=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertFalse((self.root / "renderer-called").exists())
@@ -398,9 +406,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(expected.is_symlink())
         self.assertEqual(expected.resolve(), API_SKILL)
-        arch_expected = self.root / ".codex" / "skills" / "project-docs-diagram"
-        self.assertTrue(arch_expected.is_symlink())
-        self.assertEqual(arch_expected.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
 
     def test_install_preserves_existing_directory(self):
         self.target.mkdir(parents=True)
@@ -441,7 +447,7 @@ class InstallTests(unittest.TestCase):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.target.resolve(), API_SKILL)
-        self.assertEqual(self.arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
 
     def test_install_completes_previous_arch_only_installation(self):
         self.arch_target.parent.mkdir(parents=True)
@@ -450,7 +456,7 @@ class InstallTests(unittest.TestCase):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.target.resolve(), API_SKILL)
-        self.assertEqual(self.arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
 
     def test_install_migrates_owned_old_names(self):
         self.old_target.parent.mkdir(parents=True)
@@ -461,7 +467,7 @@ class InstallTests(unittest.TestCase):
         result = self.run_installer()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.target.resolve(), API_SKILL)
-        self.assertEqual(self.arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.arch_target / ".diagram-release.json").is_file())
         self.assertFalse(self.old_target.is_symlink())
         self.assertFalse(self.previous_target.is_symlink())
         self.assertFalse(self.old_arch_target.is_symlink())
@@ -490,7 +496,7 @@ class InstallTests(unittest.TestCase):
         for target in legacy:
             self.assertFalse(target.is_symlink(), target)
         for home in (self.codex_home, self.claude_home):
-            for name in ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
+            for name in ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
                 installed = home / "skills" / name
                 self.assertEqual(installed.resolve(), REPOSITORY / "skills" / name)
                 self.assertIn(f"name: {name}\n", (installed / "SKILL.md").read_text())
@@ -548,7 +554,7 @@ class InstallTests(unittest.TestCase):
         self.old_target.symlink_to(REPOSITORY)
         self.previous_target.symlink_to(REPOSITORY)
         self.old_arch_target.symlink_to(REPOSITORY / "skills" / "understand-api-arch")
-        self.arch_target.mkdir()
+        self.arch_target.mkdir(parents=True)
 
         self.assertNotEqual(self.run_installer().returncode, 0)
         self.assertTrue(self.old_target.is_symlink())
@@ -584,11 +590,12 @@ class InstallTests(unittest.TestCase):
         self.target.symlink_to(API_SKILL)
         other = self.root / "other skill"
         other.mkdir()
+        self.arch_target.parent.mkdir(parents=True)
         self.arch_target.symlink_to(other)
 
         result = self.run_installer("--uninstall")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertEqual(self.target.resolve(), API_SKILL)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.target.is_symlink())
         self.assertEqual(self.arch_target.resolve(), other.resolve())
 
     def test_install_preserves_broken_symlink(self):
@@ -613,7 +620,7 @@ class InstallTests(unittest.TestCase):
 
     def test_doctor_requires_both_skills(self):
         self.assertEqual(self.run_installer().returncode, 0)
-        self.arch_target.unlink()
+        shutil.rmtree(self.arch_target)
         self.assertNotEqual(self.run_installer("--doctor").returncode, 0)
 
     def test_doctor_requires_project_skill(self):
@@ -628,7 +635,7 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.suite_target.is_symlink())
         self.assertFalse(self.target.exists())
         self.assertFalse(self.target.is_symlink())
-        self.assertFalse(self.arch_target.exists())
+        self.assertTrue((self.arch_target / "SKILL.md").is_file())
         self.assertFalse(self.arch_target.is_symlink())
         self.assertFalse(self.project_target.exists())
         self.assertFalse(self.project_target.is_symlink())
@@ -672,7 +679,7 @@ class InstallTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.claude_suite_target.resolve(), REPOSITORY / "skills" / "project-docs")
         self.assertEqual(self.claude_docs_target.resolve(), API_SKILL)
-        self.assertEqual(self.claude_arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.claude_arch_target / ".diagram-release.json").is_file())
         self.assertEqual(self.claude_project_target.resolve(), REPOSITORY / "skills" / "project-docs-overview")
         self.assertEqual(self.run_installer("--doctor", isolated=False).returncode, 0)
 
@@ -682,7 +689,7 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
         self.assertEqual(self.claude_suite_target.resolve(), REPOSITORY / "skills" / "project-docs")
         self.assertEqual(self.claude_docs_target.resolve(), API_SKILL)
-        self.assertEqual(self.claude_arch_target.resolve(), REPOSITORY / "skills" / "project-docs-diagram")
+        self.assertTrue((self.claude_arch_target / ".diagram-release.json").is_file())
         self.assertEqual(self.claude_project_target.resolve(), REPOSITORY / "skills" / "project-docs-overview")
         self.assertEqual(self.run_installer("--doctor", "--host", "claude", "--no-engines",
                                             isolated=False).returncode, 0)
@@ -741,7 +748,7 @@ class InstallTests(unittest.TestCase):
         self.assertFalse(self.target.exists())
 
     def test_new_hosts_install_update_doctor_and_uninstall_in_isolation(self):
-        names = ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering")
+        names = ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering")
         for host, directory in self.host_directories().items():
             if host in ("codex", "claude"):
                 continue
@@ -778,13 +785,13 @@ class InstallTests(unittest.TestCase):
             result = self.run_installer(action, "--host", "all", "--no-engines", isolated=False)
             self.assertEqual(result.returncode, 0, result.stderr)
             for directory in self.host_directories().values():
-                for name in ("project-docs", "project-docs-api", "project-docs-diagram", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
+                for name in ("project-docs", "project-docs-api", "project-docs-overview", "project-docs-product", "project-docs-lifecycle", "project-docs-engineering"):
                     self.assertEqual((directory / name).resolve(), REPOSITORY / "skills" / name)
             self.assertFalse(any(target.is_symlink() for target in legacy))
         result = self.run_installer("--uninstall", "--host", "all", isolated=False)
         self.assertEqual(result.returncode, 0, result.stderr)
         for directory in self.host_directories().values():
-            self.assertEqual({p.name for p in directory.iterdir()}, {"brainstorming", "grilling", "domain-modeling"})
+            self.assertEqual({p.name for p in directory.iterdir()}, {"brainstorming", "grilling", "domain-modeling"} | ({"project-docs-diagram"} if directory != self.codex_home / "skills" else set()))
 
     def test_new_host_conflicts_block_all_actions_before_any_link_changes(self):
         self.suite_target.parent.mkdir(parents=True)
@@ -916,7 +923,7 @@ class InstallTests(unittest.TestCase):
             if action != "--uninstall":
                 self.assertEqual((shared / "project-docs").resolve(), REPOSITORY / "skills" / "project-docs")
         self.assertEqual(directory.readlink(), shared)
-        self.assertEqual({p.name for p in shared.iterdir()}, {"brainstorming", "grilling", "domain-modeling"})
+        self.assertEqual({p.name for p in shared.iterdir()}, {"brainstorming", "grilling", "domain-modeling"} | ({"project-docs-diagram"} if directory != self.codex_home / "skills" else set()))
 
     def test_gemini_and_grok_native_home_overrides_apply_to_all_local_actions(self):
         for host, variable, suffix in (("gemini", "GEMINI_CLI_HOME", ".gemini/skills"),
@@ -956,6 +963,13 @@ class InstallTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual((self.host_directories()["opencode"] / "project-docs").resolve(), REPOSITORY / "skills" / "project-docs")
             self.assertFalse((self.root / "relative config").exists())
+        env = {**self.environment}
+        env.pop("PROJECT_DOCS_DIAGRAM_ROOT", None)
+        runtime = subprocess.run([sys.executable, str(REPOSITORY / "scripts/diagram_dependency.py"), "--runtime"],
+                                 cwd=self.root, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(runtime.returncode, 0, runtime.stderr)
+        self.assertEqual(Path(runtime.stdout.strip()),
+                         (self.host_directories()["opencode"] / "project-docs-diagram/.bundle/scripts").resolve())
         self.assertEqual(self.run_installer("--uninstall", *options, isolated=False).returncode, 0)
 
     def test_doctor_rejects_missing_skill_entries_and_version_file(self):

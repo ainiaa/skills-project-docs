@@ -79,7 +79,7 @@ class WorkflowCoverageTests(unittest.TestCase):
         for module in ('test_install.py', 'test_update.py'):
             self.assertNotIn('python3 -m unittest discover -s scripts -p ' + module, workflow)
         for module in ('test_install', 'test_update', 'test_product_npx_installer',
-                       'test_native_diagrams', 'test_archify_native_types', 'test_generate_api_docs'):
+                       'test_generate_api_docs'):
             self.assertIn('scripts.' + module, commands['release_specialties'])
         self.assertLess(workflow.index(commands['browser_doctor']), workflow.index('python3 -m pytest '))
 

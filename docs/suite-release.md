@@ -8,7 +8,7 @@ Project Docs 与 Converge 各自维护源码、CI 和版本。只有声明支持
 
 | 组合或状态 | 升级后的处理 |
 |---|---|
-| Project Docs独立、无Converge | 七入口的文档与方法可独立使用；接管需明确提供方，不强制安装Converge或PDLC |
+| Project Docs 独立安装 | 六个套件入口可独立使用，出图由安装器补齐的 Diagram 提供。工程接管需明确提供方 |
 | Converge独立、无Project Docs | 既有局部工程闭环保持；不补访谈或第二份PRD |
 | 当前Product + 当前Converge源码 | 分别预检adopt / revise / iterate；通过仅证明API形状与可加载性，实际接管和语义仍须回归 |
 | 当前Product + 旧Converge | 缺必要API时写前拒绝，不靠版本字符串放行；可以继续独立文档交付 |
@@ -27,7 +27,7 @@ Project Docs 与 Converge 各自维护源码、CI 和版本。只有声明支持
 ## 独立发布前核对
 
 1. 保存 Project Docs 候选源码及状态备份。记录候选提交、未提交差异、安装方式和已加载宿主。
-2. 从候选重建并检查七个安装快照，按[检查命令](00_standards/test-commands.yml)执行独立覆盖率、安装升级、发布专项和浏览器验证。保存退出码、输出及跳过原因。主 CI 在 push 或 PR 自动执行这些检查，无需选择 Converge。
+2. 从候选重建并检查六个套件安装快照，在隔离环境安装 Diagram 当前正式版并记录实际标签，执行覆盖率、安装升级、发布专项和浏览器验证。保存退出码、输出及跳过原因。主 CI 在 push 或 PR 自动执行这些检查。[检查命令](00_standards/test-commands.yml)
 3. 按[真实任务验收](suite-acceptance.md)分别登记模型、岗位、Java、生产部署和效果状态。保留未验证条件及回退步骤。
 
 安装快照保留运行脚本、随附示例和安装文档冒烟测试。开发回归及出处文件校验从源码仓库执行。构建和 `--check` 会核对清单出处，安装后使用阶段规则计算指纹。
@@ -70,7 +70,7 @@ PUPPETEER_EXECUTABLE_PATH=/absolute/chrome-headless-shell python3 -m unittest di
 
 独立升级先备份该项目，再沿原有宿主和安装方式更新。只在升级已使用的联动组合时准备双方候选并预检三项能力。Project Docs可使用 `bash install.sh --host codex --no-engines` 补齐Engineering链接；既有依赖复用，不要求联网更新第三方。若出现同名非本仓目录冲突，安装应失败并保留原链接，按诊断处理；不得强删。若仍使用不兼容Converge，保持独立文档使用，暂不接管。
 
-通过skills CLI复制安装时，应从同一个已冻结候选更新本次所用入口，避免一部分入口仍带旧bundle；复用现有 `bin/project-docs.js` 的备份/校验/失败恢复，不再写安装器。单入口安装不必安装全部七项，但它自己的bundle必须完整。更新后刷新宿主发现；doctor只证明文件/依赖，不证明宿主已加载或模型遵守Skill。
+通过 skills CLI 复制安装时，从同一个候选更新本次使用的套件入口，复用 `bin/project-docs.js` 的备份、校验和失败恢复。单个入口要包含自己的完整运行文件。套件安装器从独立仓检查 Diagram 正式版。更新后刷新宿主发现，用 `doctor` 核对文件和依赖，并用宿主的技能列表核对加载结果。
 
 旧准备请求不因升级而可直接重放。保留旧请求，先检查其输入、业务目标、原生项和新提供方能力；已有原生项按原contract显式接续，需求变更走显式修订，完结后走显式后继。具体命令沿用[接管](../skills/project-docs-product/references/engineering.md)、[在途修订](../skills/project-docs-product/references/revision.md)、[完成后迭代](../skills/project-docs-product/references/iterations.md)，不复制第二套流程。
 

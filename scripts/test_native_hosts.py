@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from test_install_product_dependencies import isolated_upstreams
+from test_diagram_fixture import release_environment
 
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -32,6 +33,7 @@ class NativeHostTests(unittest.TestCase):
         }
         _, launcher = isolated_upstreams(self.root)
         self.environment["UNDERSTAND_PYTHON"] = str(launcher)
+        self.environment = release_environment(self.environment)
 
     def run_command(self, *command, success=True):
         result = subprocess.run(command, cwd=self.work, env=self.environment,
@@ -47,7 +49,9 @@ class NativeHostTests(unittest.TestCase):
                          "--no-engines", action)
 
     def assert_body(self, name, content):
-        source = (REPOSITORY / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
+        repository = (Path(self.environment["PROJECT_DOCS_DIAGRAM_RELEASE_REPO"])
+                      if name == "project-docs-diagram" else REPOSITORY)
+        source = (repository / "skills" / name / "SKILL.md").read_text(encoding="utf-8")
         self.assertEqual(content.strip(), source.split("---", 2)[2].strip())
 
     @unittest.skipUnless(os.environ.get("ZCODE_NATIVE_CLI"), "set ZCODE_NATIVE_CLI to zcode.cjs")

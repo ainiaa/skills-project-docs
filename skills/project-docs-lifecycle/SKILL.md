@@ -35,7 +35,7 @@ Keep a business goal traceable across requirements, design, development, testing
 |---|---|
 | 现状与源码取证 | 复用 Overview 的聚焦取证工具，按[现状调查](references/lifecycle.md#prd-前置资料)保存事实、来源和未决项 |
 | 业务分析、规则、FR/AC、正式 PRD、按需原型 | [project-docs-product](.bundle/skills/project-docs-product/GUIDE.md) |
-| 接口设计、技术图 | [Engineering 设计约定](.bundle/skills/project-docs-engineering/references/design.md)、[project-docs-diagram](.bundle/skills/project-docs-diagram/GUIDE.md) |
+| 接口设计、技术图 | [Engineering 设计约定](.bundle/skills/project-docs-engineering/references/design.md)、[project-docs-diagram](https://github.com/ainiaa/skills-project-docs-diagram/blob/main/skills/project-docs-diagram/SKILL.md) |
 | 项目接入、技术/数据库/UI设计、脚手架、质量、安全、性能及发布准备 | [project-docs-engineering](.bundle/skills/project-docs-engineering/GUIDE.md)，复用项目规范及实际工具 |
 | 计划、TDD、实现、修复、重构、评审与执行闭环 | 已安装Converge显式选择native-v1；无专用能力时沿项目规范完成授权工作，不声称Converge托管已验收 |
 

@@ -10,6 +10,7 @@ import io
 import re
 import selectors
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -22,34 +23,25 @@ from unittest.mock import patch
 if __package__:
     from scripts import build_npx_bundles
     from scripts.product_dependencies import REQUIRED
+    from scripts.test_diagram_fixture import diagram_release
 else:
     import build_npx_bundles
     from product_dependencies import REQUIRED
+    from test_diagram_fixture import diagram_release
 
 sources = build_npx_bundles.sources
 
 ROOT = Path(__file__).resolve().parent.parent
 SKILLS_CLI = "skills@" + json.loads((ROOT / "package.json").read_text())["config"]["skills_cli_version"]
-NAMES = ("project-docs", "project-docs-api", "project-docs-diagram",
+NAMES = ("project-docs", "project-docs-api",
          "project-docs-lifecycle", "project-docs-overview", "project-docs-product", "project-docs-engineering")
 ENTRY_SCRIPTS = {
     "project-docs-api": ("generate_api_docs.py",),
-    "project-docs-diagram": ("generate_architecture.py", "render_native_diagram.py"),
     "project-docs-lifecycle": ("lifecycle_record.py", "lifecycle_relations.py", "lifecycle_quality.py"),
     "project-docs-overview": ("project_doc_context.py", "validate_project_doc.py"),
     "project-docs-product": ("validate_product_doc.py", "product_bundle.py", "product_handoff.py"),
     "project-docs-engineering": ("lifecycle_checklist.py", "provider_test_evidence.py"),
 }
-
-
-def sources_with_curved_example(root, *paths):
-    members = [build_npx_bundles.CURVED_EXAMPLE / f"apple-inbound-curved.{suffix}"
-               for suffix in ("drawio", "png", "render.json")]
-    if root != ROOT:
-        (root / build_npx_bundles.CURVED_EXAMPLE).mkdir(parents=True, exist_ok=True)
-        for path in members:
-            shutil.copyfile(ROOT / path, root / path)
-    return [*paths, *members]
 
 
 class NpxInstallTests(unittest.TestCase):
@@ -81,21 +73,15 @@ class NpxInstallTests(unittest.TestCase):
 
     def test_specialist_bundles_keep_collaboration_dependencies_only(self):
         cases = {
-            "diagram": (
-                ("scripts/render_native_diagram.py", "scripts/export_archify.mjs"),
-                ("scripts/project_doc_context.py", "scripts/product_browser.mjs", "skills/project-docs-overview/GUIDE.md"),
-            ),
             "overview": (
-                ("scripts/validate_project_doc.py", "scripts/render_native_diagram.py", "skills/project-docs-diagram/GUIDE.md"),
-                ("scripts/validate_product_doc.py", "scripts/lifecycle_quality.py", "skills/project-docs-engineering/GUIDE.md"),
+                ("scripts/validate_project_doc.py", "scripts/diagram_dependency.py"),
+                ("scripts/render_native_diagram.py", "scripts/validate_product_doc.py", "scripts/lifecycle_quality.py"),
             ),
             "product": (
-                ("scripts/project_doc_context.py", "scripts/render_native_diagram.py", "scripts/product_handoff.py",
-                 "docs/DIAGRAM_STANDARD.md",
-                 "skills/project-docs-diagram/references/native-diagrams.md",
+                ("scripts/project_doc_context.py", "scripts/diagram_dependency.py", "scripts/product_handoff.py",
                  "skills/project-docs-lifecycle/references/checklist-catalog.json"),
-                ("scripts/generate_api_docs.py", "scripts/validate_project_doc.py", "scripts/lifecycle_relations.py",
-                 "skills/project-docs-diagram/GUIDE.md", "skills/project-docs-lifecycle/GUIDE.md"),
+                ("scripts/render_native_diagram.py", "scripts/generate_api_docs.py", "scripts/validate_project_doc.py",
+                 "scripts/lifecycle_relations.py", "skills/project-docs-lifecycle/GUIDE.md"),
             ),
             "engineering": (
                 ("scripts/lifecycle_quality.py", "scripts/provider_test_evidence.py", "scripts/lifecycle_relations.py",
@@ -127,24 +113,21 @@ class NpxInstallTests(unittest.TestCase):
                         continue
                     self.assertFalse((modules & repository_modules) - present, (name, path.name, modules))
 
-    def test_diagram_standalone_routes_explainer_to_its_owner(self):
-        bundle = ROOT / "skills/project-docs-diagram/.bundle"
-        guide_path = "skills/project-docs-diagram/references/native-diagrams.md"
-        guide = (bundle / guide_path).read_text()
-        self.assertIn("https://github.com/ainiaa/skills-project-docs/blob/main/skills/"
-                      "project-docs-overview/references/explainer.md", guide)
-        self.assertIn("(diagram-view-ir.md)", guide)
-        with_overview = ROOT / "skills/project-docs-overview/.bundle" / guide_path
-        self.assertIn("(../../project-docs-overview/references/explainer.md)", with_overview.read_text())
+    def test_overview_and_product_use_the_public_diagram_dependency(self):
+        for name in ("project-docs-overview", "project-docs-product"):
+            bundle = ROOT / "skills" / name / ".bundle"
+            self.assertIn("https://github.com/ainiaa/skills-project-docs-diagram/",
+                          (bundle / "skills" / name / "GUIDE.md").read_text())
+            self.assertFalse((bundle / "skills/project-docs-diagram").exists())
 
     def test_lifecycle_keeps_stage_routes_and_focused_source_evidence(self):
         bundle = ROOT / "skills/project-docs-lifecycle/.bundle"
         guides = {path.parent.name for path in (bundle / "skills").glob("*/GUIDE.md")}
         self.assertEqual(guides, {"project-docs-lifecycle", "project-docs-engineering",
-                                  "project-docs-product", "project-docs-diagram"})
+                                  "project-docs-product"})
         for resource in ("scripts/project_doc_context.py", "scripts/product_handoff.py",
                          "scripts/lifecycle_quality.py", "scripts/provider_test_evidence.py",
-                         "scripts/render_native_diagram.py", "scripts/product_browser.mjs"):
+                         "scripts/diagram_dependency.py", "scripts/product_browser.mjs"):
             self.assertTrue((bundle / resource).is_file(), resource)
         for resource in ("scripts/generate_api_docs.py", "scripts/project_doc_impact.py",
                          "scripts/validate_project_doc.py", "skills/project-docs-overview/assets"):
@@ -190,10 +173,9 @@ class NpxInstallTests(unittest.TestCase):
                     Path("scripts/test_public_docs.py"), Path("skills/project-docs-lifecycle/assets/examples/test_cases.py"),
                     Path("skills/project-docs-product/assets/examples/access-request/evidence/browser.json")]
         inventory = "\0".join(str(path) for path in kept + excluded).encode() + b"\0"
-        shared_validators = [Path("scripts/diagram_diagnostics.py"), Path("scripts/diagram_render_receipt.py"), Path("scripts/export_file_checks.py"),
-                             Path("scripts/png_validation.py")]
+        shared = [Path("scripts/diagram_dependency.py"), Path("scripts/repository_context.py")]
         with patch.object(build_npx_bundles.subprocess, "check_output", return_value=inventory):
-            self.assertEqual(build_npx_bundles.sources(set()), sorted(kept + shared_validators))
+            self.assertEqual(build_npx_bundles.sources(), sorted(kept + shared))
 
     def test_prototype_guide_names_a_journey_shipped_with_the_installed_runner(self):
         bundle = ROOT / "skills/project-docs-product/.bundle"
@@ -218,7 +200,7 @@ class NpxInstallTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI integration test")
     def test_documented_migration_removes_only_owned_codex_links(self):
         command = "bash install.sh --uninstall --host codex"
-        pinned_install = f"npx {SKILLS_CLI} add ainiaa/skills-project-docs"
+        pinned_install = "npx github:ainiaa/skills-project-docs"
         for filename in ("README.md", "README.zh-CN.md"):
             text = (ROOT / filename).read_text(encoding="utf-8")
             self.assertIn(command, text)
@@ -328,41 +310,21 @@ class NpxInstallTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
     def test_mixed_diagram_installation_loads_once(self):
         for standalone_first in (False, True):
-            with self.subTest(standalone_first=standalone_first), tempfile.TemporaryDirectory() as directory:
-                root = Path(directory).resolve()
-                host = root / "codex-home"
-                for name, references in REQUIRED.items():
-                    dependency = host / "skills" / name
-                    dependency.mkdir(parents=True)
-                    (dependency / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test fixture\n---\n")
-                    for reference in references:
-                        (dependency / reference).write_text("# Reference\n")
-
-                diagram = root / "fixture-upstream" / "skills/project-docs-diagram"
-                upstream = os.environ.get("PROJECT_DOCS_DIAGRAM_TEST_ROOT")
-                source = Path(upstream) / "skills/project-docs-diagram" if upstream else ROOT / "skills/project-docs-diagram"
-                shutil.copytree(source, diagram)
-                (diagram / "fixture-origin").write_text("standalone install\n")
-                env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(host),
-                       "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
-                       "UNDERSTAND_RENDERER_HOME": str(root / "renderers"),
-                       "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1"}
+            with self.subTest(standalone_first=standalone_first), self.mixed_codex_install() as (root, env, standalone):
                 suite = ["bash", str(ROOT / "install.sh"), "--host", "codex", "--no-engines"]
-                standalone = ["npx", "-y", SKILLS_CLI, "add", str(diagram.parents[1]),
-                              "--skill", "project-docs-diagram", "-g", "-a", "codex", "-y"]
                 commands = (standalone, suite) if standalone_first else (suite, standalone)
                 for command in commands:
                     result = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(self.codex_skill_names(root, env).count("project-docs-diagram"), 1)
                 marker = root / ".agents/skills/project-docs-diagram/fixture-origin"
-                self.assertEqual(marker.read_text(), "standalone install\n")
+                self.assertEqual(marker.read_text(), "standalone\n")
                 for option in ("--doctor", "--uninstall"):
                     result = subprocess.run([*suite, option], cwd=root, env=env,
                                             capture_output=True, text=True, timeout=60)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(self.codex_skill_names(root, env), ["project-docs-diagram"])
-                self.assertEqual(marker.read_text(), "standalone install\n")
+                self.assertEqual(marker.read_text(), "standalone\n")
 
     def codex_skill_names(self, root, env):
         process = subprocess.Popen(["codex", "app-server"], cwd=root, env=env, text=True,
@@ -393,12 +355,195 @@ class NpxInstallTests(unittest.TestCase):
             request({"method": "initialized"})
             request({"id": 2, "method": "skills/list", "params": {"cwds": [str(root)], "forceReload": True}})
             found = response(2)["result"]["data"][0]["skills"]
-            return [skill["name"] for skill in found if skill["name"] in NAMES]
+            return [skill["name"] for skill in found if skill["name"] in (*NAMES, "project-docs-diagram")]
         finally:
             process.terminate()
             process.wait(timeout=10)
             process.stdin.close()
             process.stdout.close()
+
+    @contextlib.contextmanager
+    def mixed_codex_install(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            host = root / "codex-home"
+            for name, references in REQUIRED.items():
+                dependency = host / "skills" / name
+                dependency.mkdir(parents=True)
+                (dependency / "SKILL.md").write_text(f"---\nname: {name}\ndescription: Test fixture\n---\n")
+                for reference in references:
+                    (dependency / reference).write_text("# Reference\n")
+            source_root = os.environ.get("PROJECT_DOCS_DIAGRAM_TEST_ROOT")
+            if source_root:
+                source = Path(source_root) / "skills/project-docs-diagram"
+                standalone = [sys.executable, str(Path(source_root) / "scripts/install_diagram_skill.py"), "--host", "codex"]
+            else:
+                source = None
+                standalone = ["bash", str(ROOT / "install-arch.sh")]
+            repository = root / "upstream"
+            diagram_release(repository, source=source)
+            env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(host),
+                   "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
+                   "UNDERSTAND_RENDERER_HOME": str(root / "renderers"), "PROJECT_DOCS_DIAGRAM_RELEASE_REPO": str(repository),
+                   "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1"}
+            yield root, env, standalone
+
+    def codex_install_command(self, argv, root, env):
+        result = subprocess.run(argv, cwd=root, env=env, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_legacy_diagram_installer_shares_codex_entry(self):
+        for standalone_first in (False, True):
+            with self.subTest(standalone_first=standalone_first), self.mixed_codex_install() as (root, env, standalone):
+                legacy = ["bash", str(ROOT / "install-arch.sh")]
+                for command in ((standalone, legacy) if standalone_first else (legacy, standalone)):
+                    self.codex_install_command(command, root, env)
+                    self.assertEqual(self.codex_skill_names(root, env), ["project-docs-diagram"])
+                self.codex_install_command([*legacy, "--doctor"], root, env)
+                self.codex_install_command([*legacy, "--uninstall"], root, env)
+                self.assertEqual(self.codex_skill_names(root, env), ["project-docs-diagram"])
+                self.assertEqual((root / ".agents/skills/project-docs-diagram/fixture-origin").read_text(), "standalone\n")
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_npm_suite_reuses_standalone_codex_diagram(self):
+        for standalone_first in (False, True):
+            with self.subTest(standalone_first=standalone_first), self.mixed_codex_install() as (root, env, standalone):
+                project = root / "project"
+                project.mkdir()
+                suite = ["node", str(ROOT / "bin/project-docs.js"), "--agent", "codex"]
+                for command in ((standalone, suite) if standalone_first else (suite, standalone)):
+                    self.codex_install_command(command, project, env)
+                    self.assertEqual(self.codex_skill_names(project, env).count("project-docs-diagram"), 1)
+                self.codex_install_command(suite, project, env)
+                self.assertCountEqual(self.codex_skill_names(project, env), (*NAMES, "project-docs-diagram"))
+                self.assertEqual((root / ".agents/skills/project-docs-diagram/fixture-origin").read_text(), "standalone\n")
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_global_diagram_replaces_a_workspace_copy_for_both_install_orders(self):
+        diagram = "project-docs-diagram"
+        for standalone_first in (False, True):
+            with self.subTest(standalone_first=standalone_first), self.mixed_codex_install() as (root, env, standalone):
+                project = root / "project"
+                nested = project / "nested"
+                elsewhere = root / "elsewhere"
+                nested.mkdir(parents=True)
+                elsewhere.mkdir()
+                local = project / ".agents/skills" / diagram
+                shutil.copytree(Path(env["PROJECT_DOCS_DIAGRAM_RELEASE_REPO"]) / "skills" / diagram, local)
+                suite = ["node", str(ROOT / "bin/project-docs.js"), "--agent", "codex", "--global"]
+                for command in ((standalone, suite) if standalone_first else (suite, standalone)):
+                    self.codex_install_command(command, nested, env)
+                    self.assertEqual(self.codex_skill_names(project, env).count(diagram), 1)
+                    self.assertEqual(self.codex_skill_names(elsewhere, env).count(diagram), 1)
+                self.assertFalse(local.exists())
+                self.assertTrue((root / ".agents/skills" / diagram / "SKILL.md").is_file())
+                self.assertEqual(len(list((local.parent.parent / ".diagram-backups").glob(f"*/{diagram}/SKILL.md"))), 1)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_failed_diagram_migration_preserves_one_visible_codex_entry(self):
+        diagram = "project-docs-diagram"
+        with self.mixed_codex_install() as (root, env, standalone):
+            project = root / "project"
+            local = project / ".agents/skills" / diagram
+            shutil.copytree(Path(env["PROJECT_DOCS_DIAGRAM_RELEASE_REPO"]) / "skills" / diagram, local)
+            backup = local.parent.parent / ".diagram-backups"
+            backup.write_text("existing local contents")
+            self.assertEqual(self.codex_skill_names(project, env), [diagram])
+            rejected = subprocess.run(standalone, cwd=project, env=env, capture_output=True, text=True, timeout=40)
+            self.assertNotEqual(rejected.returncode, 0, rejected.stdout)
+            self.assertIn(".diagram-backups", rejected.stderr)
+            self.assertTrue(local.is_dir())
+            self.assertEqual(backup.read_text(), "existing local contents")
+            self.assertFalse((root / ".agents/skills" / diagram).exists())
+            self.assertEqual(self.codex_skill_names(project, env), [diagram])
+            backup.unlink()
+            self.codex_install_command(standalone, project, env)
+            self.assertFalse(local.exists())
+            self.assertEqual(self.codex_skill_names(project, env), [diagram])
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_interrupted_diagram_migration_preserves_one_visible_codex_entry(self):
+        diagram = "project-docs-diagram"
+        child = """
+import os, runpy, signal, sys
+from pathlib import Path
+manager, local, user, event, signum = sys.argv[1:]
+sys.path.insert(0, str(Path(manager).parent))
+signal.signal(signal.SIGINT, signal.default_int_handler)
+rename = Path.rename
+
+def interrupt_after_move(source, destination):
+    result = rename(source, destination)
+    archived = str(source) == local and '.diagram-backups' in Path(destination).parts
+    if (event == 'archive' and archived) or (event == 'publish' and str(destination) == user):
+        os.kill(os.getpid(), int(signum))
+    return result
+
+Path.rename = interrupt_after_move
+sys.argv[:] = [manager]
+runpy.run_path(manager, run_name='__main__')
+"""
+        for event, sig in (("archive", signal.SIGINT), ("publish", signal.SIGTERM)):
+            with self.subTest(event=event, signal=sig.name), self.mixed_codex_install() as (root, env, standalone):
+                project = root / "project"
+                local = project / ".agents/skills" / diagram
+                user = root / ".agents/skills" / diagram
+                manager = ROOT / "scripts/install_diagram_skill.py"
+                shutil.copytree(Path(env["PROJECT_DOCS_DIAGRAM_RELEASE_REPO"]) / "skills" / diagram, local)
+                lock = project / "skills-lock.json"
+                original = b'{"skills":{"project-docs-diagram":{"source":"ainiaa/skills-project-docs"}}}\n'
+                lock.write_bytes(original)
+                self.assertEqual(self.codex_skill_names(project, env), [diagram])
+                interrupted = subprocess.run([sys.executable, "-B", "-c", child, str(manager), str(local),
+                                              str(user), event, str(int(sig))], cwd=project, env=env,
+                                             capture_output=True, text=True, timeout=40)
+                self.assertEqual(interrupted.returncode, 128 + sig, interrupted.stdout + interrupted.stderr)
+                self.assertEqual(lock.read_bytes(), original)
+                self.assertEqual(self.codex_skill_names(project, env), [diagram])
+                self.codex_install_command(standalone, project, env)
+                self.assertFalse(local.exists())
+                self.assertTrue((user / "SKILL.md").is_file())
+                self.assertNotIn(diagram, json.loads(lock.read_bytes())["skills"])
+                self.assertEqual(self.codex_skill_names(project, env), [diagram])
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_user_level_diagram_link_to_workspace_leaves_one_usable_codex_entry(self):
+        diagram = "project-docs-diagram"
+        with self.mixed_codex_install() as (root, env, standalone):
+            project = root / "project"
+            project.mkdir()
+            local = project / ".agents/skills" / diagram
+            user = root / ".agents/skills" / diagram
+            installer = [sys.executable, str(ROOT / "scripts/install_diagram_skill.py")]
+            self.codex_install_command([*installer, "--skill-root", str(local.parent)], project, env)
+            user.parent.mkdir(parents=True, exist_ok=True)
+            user.symlink_to(os.path.relpath(local, user.parent), target_is_directory=True)
+            self.assertEqual(self.codex_skill_names(project, env), [diagram])
+            self.codex_install_command(standalone, project, env)
+            self.assertFalse(user.is_symlink())
+            self.assertTrue((user / "SKILL.md").is_file())
+            self.assertFalse(local.exists())
+            self.assertEqual(self.codex_skill_names(project, env), [diagram])
+            self.assertEqual(self.codex_skill_names(root, env), [diagram])
+            self.codex_install_command([*installer, "--check"], project, env)
+
+    @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1" and shutil.which("codex"), "Codex CLI unavailable")
+    def test_codex_restores_suite_drawing_after_standalone_removal(self):
+        for npm in (False, True):
+            with self.subTest(npm=npm), self.mixed_codex_install() as (root, env, standalone):
+                project = root / "project"
+                project.mkdir()
+                suite = (["node", str(ROOT / "bin/project-docs.js"), "--agent", "codex"] if npm
+                         else ["bash", str(ROOT / "install.sh"), "--host", "codex", "--no-engines"])
+                self.codex_install_command(suite, project, env)
+                canonical = root / ".agents/skills/project-docs-diagram"
+                self.assertTrue((canonical / "SKILL.md").is_file())
+                shutil.rmtree(canonical)
+                self.assertCountEqual(self.codex_skill_names(project, env), NAMES)
+                self.codex_install_command(suite, project, env)
+                self.assertCountEqual(self.codex_skill_names(project, env), (*NAMES, "project-docs-diagram"))
+                self.assertEqual((canonical / "fixture-origin").read_text(), "standalone\n")
 
     @unittest.skipUnless(os.environ.get("PROJECT_DOCS_NPX_TEST") == "1", "explicit CLI integration test")
     def test_git_update_replaces_both_older_bundle_layouts(self):
@@ -514,7 +659,7 @@ class NpxInstallTests(unittest.TestCase):
             bundle.mkdir(parents=True)
             sentinel = bundle / "previous"
             sentinel.write_text("preserve")
-            paths = sources_with_curved_example(root, Path("missing"))
+            paths = [Path("missing")]
             with patch.object(build_npx_bundles, "ROOT", root), \
                  patch.object(build_npx_bundles, "NAMES", ("demo",)), \
                  patch.dict(build_npx_bundles.BUNDLE_CONTENTS, {"demo": {"scripts", "runtime", "missing"}}), \
@@ -560,8 +705,7 @@ class NpxInstallTests(unittest.TestCase):
                 self.assertEqual(sentinel.read_text(), "preserve")
 
     def test_snapshot_rejects_guide_path_collision(self):
-        paths = sources_with_curved_example(
-            ROOT, Path("skills/project-docs/SKILL.md"), Path("skills/project-docs/GUIDE.md"))
+        paths = [Path("skills/project-docs/SKILL.md"), Path("skills/project-docs/GUIDE.md")]
         with patch.object(build_npx_bundles, "sources", return_value=paths), \
              patch.object(sys, "argv", ["build_npx_bundles.py", "--check"]):
             with self.assertRaisesRegex(ValueError, "collide"):
@@ -570,7 +714,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_restores_previous_bundle_when_publish_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            paths = sources_with_curved_example(root, Path("runtime"))
+            paths = [Path("runtime")]
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -595,7 +739,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_restores_previous_bundle_when_interrupted(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            paths = sources_with_curved_example(root, Path("runtime"))
+            paths = [Path("runtime")]
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -620,7 +764,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_regeneration_keeps_backup_if_restore_fails(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            paths = sources_with_curved_example(root, Path("runtime"))
+            paths = [Path("runtime")]
             (root / "runtime").write_text("new")
             bundle = root / "skills/demo/.bundle"
             bundle.mkdir(parents=True)
@@ -667,7 +811,7 @@ class NpxInstallTests(unittest.TestCase):
     def test_bundle_check_rejects_missing_changed_and_extra_files(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            paths = sources_with_curved_example(root, Path("scripts/runtime.py"))
+            paths = [Path("scripts/runtime.py")]
             (root / "scripts").mkdir()
             (root / "scripts/runtime.py").write_text("original")
             bundle = root / "skills/demo/.bundle"
@@ -733,10 +877,8 @@ class NpxInstallTests(unittest.TestCase):
 
     def test_guide_routes_use_local_copies_when_the_target_is_shipped(self):
         cases = (
-            ("project-docs", "project-docs-diagram", "project-docs-overview", True),
             ("project-docs-lifecycle", "project-docs-engineering", "project-docs-product", True),
             ("project-docs", "project-docs-lifecycle", "project-docs-api", True),
-            ("project-docs-diagram", "project-docs-diagram", "project-docs-overview", False),
             ("project-docs-lifecycle", "project-docs-lifecycle", "project-docs-api", False),
         )
         for package, origin, target, local in cases:
@@ -783,17 +925,22 @@ class NpxInstallTests(unittest.TestCase):
     def test_real_packaged_wrapper_installs_all_managed_skills(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            work = root / "project"
+            work.mkdir()
+            diagram = diagram_release(root / "release")
             env = {**os.environ, "HOME": str(root), "CODEX_HOME": str(root / ".codex"),
                    "XDG_CONFIG_HOME": str(root / ".config"), "XDG_STATE_HOME": str(root / ".local/state"),
-                   "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1"}
+                   "npm_config_cache": str(Path.home() / ".npm"), "DO_NOT_TRACK": "1",
+                   "PROJECT_DOCS_DIAGRAM_RELEASE_REPO": str(diagram)}
             packed = subprocess.run(["npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(root), str(ROOT)],
                                     cwd=root, env=env, text=True, capture_output=True, timeout=60)
             self.assertEqual(packed.returncode, 0, packed.stderr)
             archive = root / json.loads(packed.stdout)[0]["filename"]
             result = subprocess.run(["npx", "--yes", "--package", str(archive), "project-docs-skills", "--agent", "codex"],
-                                    cwd=root, env=env, text=True, capture_output=True, timeout=120)
+                                    cwd=work, env=env, text=True, capture_output=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            installed = root / ".agents/skills"
+            installed = work / ".agents/skills"
+            self.assertTrue((root / ".agents/skills/project-docs-diagram/SKILL.md").is_file())
             self.assertEqual({entry.parent.name for entry in installed.glob("*/SKILL.md")}, set(NAMES))
             for name in NAMES:
                 skill = installed / name
@@ -866,9 +1013,6 @@ class NpxInstallTests(unittest.TestCase):
                     "project-docs-api": [
                         ["generate_api_docs.py", "--language", "python", "--source", str(source), "--output", str(output), "--no-codegraph"],
                     ],
-                    "project-docs-diagram": [
-                        ["generate_architecture.py", "context", "--source", str(source), "--output", str(root / "architecture.json")],
-                    ],
                     "project-docs-overview": [
                         ["project_doc_context.py", "--source", str(source), "--focus", "items", "--output", str(root / "context.json")],
                     ],
@@ -885,7 +1029,7 @@ class NpxInstallTests(unittest.TestCase):
                     commands += [["lifecycle_relations.py", "validate", "--record", str(starter)],
                                  ["product_handoff.py", "--help"], ["provider_test_evidence.py", "--help"]]
                 elif name == "project-docs-product":
-                    commands = workflows[name] + workflows["project-docs-overview"] + [["render_native_diagram.py", "--help"]]
+                    commands = workflows[name] + workflows["project-docs-overview"] + [["diagram_dependency.py", "--help"]]
                 else:
                     commands = workflows[name]
                 commands += [[script, "--help"] for script in ENTRY_SCRIPTS.get(name, ())]
