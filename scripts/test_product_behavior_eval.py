@@ -767,6 +767,8 @@ class ProductBehaviorTests(unittest.TestCase):
         self.assertEqual(len(cases), 13)
         self.assertEqual(len({case["id"] for case in cases}), 13)
         self.assertTrue(all(case["input"] for case in cases))
+        refund_revision = next(case["input"] for case in cases if case["id"] == "refund-local-revision")
+        self.assertIn("缺少修订基线时，请向我索取所需资料", refund_revision)
 
     @unittest.skipUnless(os.environ.get("PRODUCT_BEHAVIOR_REPORT"), "fresh model observations not supplied")
     def test_actual_fresh_context_behavior_and_upstream_identity(self):
