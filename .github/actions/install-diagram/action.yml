@@ -1,0 +1,12 @@
+name: Install published Diagram Skill
+description: Resolve the latest stable Diagram release using the workflow token.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        diagram_repo="ainiaa/skills-project-docs-diagram"
+        tag="$(gh api "repos/$diagram_repo/releases/latest" --jq 'select(.draft == false and .prerelease == false).tag_name')"
+        test -n "$tag"
+        git clone --depth 1 --branch "$tag" "https://github.com/$diagram_repo.git" "$RUNNER_TEMP/diagram-release"
+        PROJECT_DOCS_DIAGRAM_RELEASE_REPO="$RUNNER_TEMP/diagram-release" python3 scripts/install_diagram_skill.py --host codex

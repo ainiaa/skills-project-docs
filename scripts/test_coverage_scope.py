@@ -35,6 +35,14 @@ class CoverageScopeTests(unittest.TestCase):
 
 @unittest.skipUnless((ROOT / '.github/workflows/product-acceptance.yml').is_file(), 'source workflow required')
 class WorkflowCoverageTests(unittest.TestCase):
+    def test_renderer_jobs_share_authenticated_diagram_release_discovery(self):
+        workflows = ROOT / '.github/workflows'
+        for filename, jobs in (('product-acceptance.yml', 1), ('archify-acceptance.yml', 2)):
+            with self.subTest(workflow=filename):
+                workflow = (workflows / filename).read_text()
+                self.assertEqual(workflow.count('uses: ./.github/actions/install-diagram'), jobs)
+                self.assertEqual(workflow.count('GH_TOKEN: ${{ github.token }}'), jobs)
+
     def test_product_ci_launches_mermaid_with_runner_browser_config(self):
         import tempfile
         import textwrap
